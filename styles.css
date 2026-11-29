@@ -1,4 +1,4 @@
-/* ?�?�?�?TranslationAccessory ?�?�?�?*/
+/* TranslationAccessory */
 .bat-translation {
     font-size: 0.95em;
     white-space: pre-wrap;
@@ -11,7 +11,7 @@
     margin-bottom: 4px;
 }
 
-/* ?�?�?�?Loading Animation ?�?�?�?*/
+/* Loading */
 .bat-loading-dots {
     display: inline-flex;
     align-items: center;
@@ -42,38 +42,6 @@ body.bat-translating-active * {
     display: flex;
     align-items: center;
 }
-.bat-claude-ring {
-    width: 16px;
-    height: 16px;
-    transform: rotate(-90deg);
-}
-.bat-claude-ring-track {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.5;
-    opacity: 0.15;
-}
-.bat-claude-ring-fill {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.5;
-    stroke-dasharray: 38;
-    stroke-dashoffset: 38;
-    stroke-linecap: round;
-    
-}
-@keyframes bat-ring-fill {
-    0% { stroke-dashoffset: 38; }
-    100% { stroke-dashoffset: 0; }
-}
-
-
-.bat-claude-ring-paused .bat-claude-ring-fill {
-    animation-play-state: paused;
-}
-
-.bat-loading-dots-static .bat-dot { animation: none !important; opacity: 0.3; }
-
 /* Layout only; controls and typography come from Discord components. */
 .bat-channel-controls {
     display: grid;
@@ -87,8 +55,6 @@ body.bat-translating-active * {
 .bat-channel-controls button { white-space: nowrap; }
 .bat-settings-section { margin: 20px 0; }
 .bat-settings-field-label { margin-bottom: 6px; }
-.bat-settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 8px; }
-
 
 .bat-translation-retry {
     display: block;
@@ -106,8 +72,6 @@ body.bat-translating-active * {
     color: var(--text-normal);
     text-decoration: underline;
 }
-
-.bat-loading-count { font-size: 10px; opacity: 0.6; margin-left: 4px; font-family: monospace; user-select: none; }
 
 .bat-channel-group { margin: 12px 0; color: var(--text-normal); }
 .bat-channel-group > summary { font-weight: 600; padding: 10px 0; cursor: pointer; }

@@ -12,7 +12,7 @@ export const DISPLAY_CACHE_BYTE_BUDGET = 1024 * 1024;
 export const OUTGOING_CACHE_BYTE_BUDGET = 1024 * 1024;
 
 export interface CachePatch {
-    version: 3;
+    version: 4;
     clear: boolean;
     entries: [string, string | null][];
     persist: boolean;

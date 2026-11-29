@@ -4,15 +4,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { BATCH_ACCUMULATION_TIME_GEMINI, GEMINI_BATCH_SIZE } from "../constants";
-import { settings } from "../settings";
+import { BATCH_DEBOUNCE_MS } from "../constants";
 import { batchTranslationTasks } from "../utils/batching";
 import { Logger } from "../utils/logger";
-import { globalProgressStore } from "../utils/progressStore";
-import { APIBreaker, setGeminiQuotaLock, showApiToast, showGeminiQuotaToast } from "./breaker";
 import { translateBatchWithDeepSeek } from "./deepseek";
 import { TRANSLATION_TIMEOUT_MS } from "./errors";
 import { translateBatchWithGemini } from "./gemini";
+import { reportTranslationError, showApiToast } from "./notify";
 import { AI_REQUEST_CONCURRENCY, aiRequestLimiters } from "./requestLimiter";
 
 function limitTask(task: TranslationTask, expire: () => void, fail: (error: Error) => void) {
@@ -41,10 +39,6 @@ function limitTask(task: TranslationTask, expire: () => void, fail: (error: Erro
     };
 }
 
-function showEngineToast(engine: string, reason: string) {
-    showApiToast(engine, reason);
-}
-
 export interface TranslationTask {
     id: string;
     groupId?: string;
@@ -58,6 +52,7 @@ export interface TranslationTask {
     engine: string;
     dmPrompt: string;
     status?: "QUEUED" | "PROCESSING";
+    queuedAt?: number;
     model?: string;
     endpoint?: string;
 }
@@ -68,8 +63,6 @@ export class AiChannelWorker {
     public channelId: string;
     public registry = new Map<string, TranslationTask>();
     public state: WorkerState = "IDLE";
-    public deadline: number = 0;
-    public leaderIds: string[] = [];
     private timer: NodeJS.Timeout | null = null;
     private activeBatches = new Map<AbortController, Set<string>>();
     private generation = 0;
@@ -92,6 +85,7 @@ export class AiChannelWorker {
             if (this.registry.size === 0) this.reset();
         }, error => this.cancelSiblings(task, error));
         task.status = "QUEUED";
+        task.queuedAt = Date.now();
         this.registry.set(task.id, task);
         this.schedule();
     }
@@ -111,112 +105,32 @@ export class AiChannelWorker {
         for (const sibling of siblings) sibling.reject!(error);
     }
 
-    public firstMessageTime: number = 0;
-    public thresholdMetTime: number = 0;
-
     private schedule() {
-        if (this.timer) {
-            clearTimeout(this.timer);
-            this.timer = null;
-        }
-
         if (this.registry.size === 0) {
+            if (this.timer) clearTimeout(this.timer);
+            this.timer = null;
             this.state = "IDLE";
-            this.firstMessageTime = 0;
-            aiWorkers.delete(this.channelId);
+            if (aiWorkers.get(this.channelId) === this) aiWorkers.delete(this.channelId);
             return;
         }
-
-        const now = Date.now();
-        const queuedCount = this.getQueuedCount();
-        if (!this.firstMessageTime) {
-            this.firstMessageTime = now;
-            this.thresholdMetTime = 0;
+        // A fixed window from the oldest queued message: later messages join the batch without delaying it.
+        if (this.state === "PROCESSING" || this.timer) return;
+        let oldest = Infinity;
+        for (const task of this.registry.values()) {
+            if (task.status === "QUEUED") oldest = Math.min(oldest, task.queuedAt ?? Date.now());
         }
-
-        const tasks = Array.from(this.registry.values());
-        const currentLeaderId = tasks[tasks.length - 1].messageId;
-
-        // Find the chronologically newest message (largest Snowflake ID)
-        let newestId = tasks[0].messageId;
-        let maxBig = BigInt(newestId);
-        for (let i = 1; i < tasks.length; i++) {
-            const big = BigInt(tasks[i].messageId);
-            if (big > maxBig) {
-                maxBig = big;
-                newestId = tasks[i].messageId;
-            }
-        }
-
-        this.leaderIds = Array.from(new Set([currentLeaderId, newestId]));
-
-        if (this.state === "PROCESSING") {
-            window.dispatchEvent(new CustomEvent(`bat-gemini-paused-${this.channelId}`, {
-                detail: { leaderIds: this.leaderIds }
-            }));
-            return;
-        }
-
+        if (oldest === Infinity) return;
         this.state = "ACCUMULATING";
-
-
-        const ecoThreshold = settings.store.APIEcoModeThreshold ?? 1;
-        const maxWaitMs = (settings.store.APIMaxBatchWait ?? 0) * 1000;
-
-        const isTimeMet = maxWaitMs > 0 && now >= this.firstMessageTime + maxWaitMs;
-        const isCountMet = queuedCount >= ecoThreshold;
-
-        if ((isCountMet || isTimeMet) && !this.thresholdMetTime) {
-            this.thresholdMetTime = now;
+        // Work that already waited while a request was running is not delayed again.
+        const delay = oldest + BATCH_DEBOUNCE_MS - Date.now();
+        if (delay <= 0) {
+            void this.process();
+            return;
         }
-
-        let deadline: number;
-        let ecoProgress: number | undefined;
-        let nextAction: "process" | "schedule" = "process";
-
-        if (queuedCount >= GEMINI_BATCH_SIZE) {
-            deadline = now + 150; // 150ms debounce for immediate processing
-            ecoProgress = 1;
-        } else if (ecoThreshold > 1 && queuedCount < ecoThreshold && !this.thresholdMetTime) {
-            // 임계값 미달 & 시간 미달 → 대기 중
-            if (maxWaitMs > 0) {
-                deadline = this.firstMessageTime + maxWaitMs;
-                nextAction = "schedule"; // 시간 도달 시 다시 schedule을 호출해 1초 카운트다운으로 넘어가게 함
-            } else {
-                deadline = Infinity;
-            }
-            ecoProgress = queuedCount / ecoThreshold;
-        } else {
-            // 임계값 달성 후 (개수 또는 시간) 무조건 1초 대기 (카운트다운 애니메이션 트리거)
-            const baseTime = this.thresholdMetTime || now;
-            deadline = baseTime + BATCH_ACCUMULATION_TIME_GEMINI;
-            ecoProgress = 1;
-        }
-
-        // Keep economy-mode accumulation bounded independently of the request deadline.
-        const latestDispatch = this.firstMessageTime + 10_000;
-        if (deadline >= latestDispatch) {
-            deadline = latestDispatch;
-            nextAction = "process";
-        }
-        this.deadline = deadline;
-
-        window.dispatchEvent(new CustomEvent(`bat-gemini-debounced-${this.channelId}`, {
-            detail: { deadline, leaderIds: this.leaderIds, ecoProgress, startTime: this.firstMessageTime, maxWaitMs }
-        }));
-
-        if (deadline !== Infinity) {
-            const waitTime = Math.max(0, deadline - now);
-            if (waitTime === 0) {
-                if (nextAction === "process") this.process();
-                else this.schedule();
-            } else {
-                this.timer = setTimeout(() => {
-                    if (nextAction === "process") this.process();
-                    else this.schedule();
-                }, waitTime);
-            }
-        }
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            void this.process();
+        }, delay);
     }
 
     private async process() {
@@ -226,12 +140,6 @@ export class AiChannelWorker {
         if (!currentTasks.length) return;
         currentTasks.forEach(task => { task.status = "PROCESSING"; });
         this.state = "PROCESSING";
-        this.firstMessageTime = 0;
-        this.thresholdMetTime = 0;
-        globalProgressStore.reset(this.channelId);
-        window.dispatchEvent(new CustomEvent(`bat-gemini-fired-${this.channelId}`, {
-            detail: { taskIds: currentTasks.map(task => task.messageId) }
-        }));
 
         const grouped = new Map<string, TranslationTask[]>();
         for (const task of currentTasks) {
@@ -257,16 +165,8 @@ export class AiChannelWorker {
         }));
         if (generation !== this.generation) return;
 
-        if (this.getQueuedCount() > 0) {
-            this.state = "ACCUMULATING";
-            this.thresholdMetTime = 0;
-            this.schedule();
-        } else {
-            this.state = "IDLE";
-            this.firstMessageTime = 0;
-            this.thresholdMetTime = 0;
-            if (aiWorkers.get(this.channelId) === this) aiWorkers.delete(this.channelId);
-        }
+        this.state = "IDLE";
+        this.schedule();
     }
 
     private async processBatch(batch: TranslationTask[], generation: number) {
@@ -277,7 +177,6 @@ export class AiChannelWorker {
         this.activeBatches.set(controller, new Set(batch.filter(isLive).map(task => task.id)));
         const limiter = aiRequestLimiters[engine.startsWith("deepseek") ? "deepseek" : "gemini"];
         let release: (() => void) | null = null;
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
         let onAbort: (() => void) | undefined;
         try {
             release = await limiter.acquire(controller.signal);
@@ -286,7 +185,6 @@ export class AiChannelWorker {
                 onAbort = () => reject(new Error("Translation timed out or cancelled"));
                 controller.signal.addEventListener("abort", onAbort, { once: true });
             });
-            timeoutId = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
             const messages = batch.filter(isLive).map(task => ({ id: task.id, text: task.text }));
             const request = engine.startsWith("deepseek")
                 ? translateBatchWithDeepSeek(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal, endpoint)
@@ -306,21 +204,12 @@ export class AiChannelWorker {
                 task.reject!(new Error(reason));
                 this.registry.delete(task.id);
             }
-            const details = error as { status?: number; code?: string; quotaKind?: "rpm" | "tpm" | "rpd" } | null;
             try {
-                if (details?.quotaKind) {
-                    const until = setGeminiQuotaLock(apiKey, details.quotaKind);
-                    showGeminiQuotaToast(details.quotaKind, until);
-                } else {
-                    const engineType = engine.startsWith("deepseek") ? "deepseek" : "gemini";
-                    const handled = APIBreaker.reportError(engineType, apiKey, details?.status ?? null, details?.code ?? null, reason);
-                    if (!handled) showEngineToast(engineType, reason);
-                }
+                reportTranslationError(engine.startsWith("deepseek") ? "deepseek" : "gemini", error);
             } catch (notificationError) {
                 Logger.warn("Translate", "Failed to report translation error", notificationError);
             }
         } finally {
-            if (timeoutId) clearTimeout(timeoutId);
             if (onAbort) controller.signal.removeEventListener("abort", onAbort);
             this.activeBatches.delete(controller);
             release?.();
@@ -337,12 +226,6 @@ export class AiChannelWorker {
         }
     }
 
-    public reSchedule() {
-        if (this.state !== "PROCESSING" && this.getQueuedCount() > 0) {
-            this.schedule();
-        }
-    }
-
     private clearPendingTasks(error?: Error) {
         const tasks = Array.from(this.registry.values());
         this.registry.clear();
@@ -352,6 +235,7 @@ export class AiChannelWorker {
     public reset(error?: Error) {
         this.generation++;
         if (this.timer) clearTimeout(this.timer);
+        this.timer = null;
         for (const controller of this.activeBatches.keys()) controller.abort();
         this.activeBatches.clear();
         this.clearPendingTasks(error);
@@ -365,8 +249,4 @@ export const aiWorkers = new Map<string, AiChannelWorker>();
 export function resetAllWorkers() {
     aiWorkers.forEach(w => w.reset());
     aiWorkers.clear();
-}
-
-export function reScheduleAllWorkers() {
-    aiWorkers.forEach(w => w.reSchedule());
 }

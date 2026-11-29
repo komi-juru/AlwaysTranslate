@@ -19,11 +19,8 @@ export interface ChannelConfig {
     outgoingCustomPrompt?: string;
 }
 
-export type GeminiQuotaKind = "rpm" | "tpm" | "rpd";
-
+/** Persisted daily-quota lock, keyed by a fingerprint of engine, key, model and endpoint. */
 export interface GeminiQuotaLockState {
-    rpmUntil?: number;
-    tpmUntil?: number;
     rpdUntil?: number;
 }
 
@@ -91,18 +88,6 @@ export const settings = definePluginSettings({
     geminiQuotaLocks: {
         type: OptionType.CUSTOM,
         default: {} as Record<string, GeminiQuotaLockState>,
-    },
-    ui_presets: {
-        type: OptionType.COMPONENT,
-        component: (): ReactNode => null,
-    },
-    APIEcoModeThreshold: {
-        type: OptionType.CUSTOM,
-        default: 1,
-    },
-    APIMaxBatchWait: {
-        type: OptionType.CUSTOM,
-        default: 0,
     },
 
     header_management: {

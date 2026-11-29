@@ -7,6 +7,7 @@
 import { PluginNative } from "@utils/types";
 
 import { settings } from "../settings";
+import { Logger } from "../utils/logger";
 import { validateBatchTranslations } from "./batchResponse";
 import { requestDeepSeek } from "./deepseekRequest";
 import { buildDeepSeekSystemPrompt, buildDeepSeekUserPrompt } from "./geminiPrompt";
@@ -84,7 +85,7 @@ export async function translateBatchWithDeepSeek(
 
         return validateBatchTranslations(parsed, messages, true);
     } catch (e: any) {
-        console.error("DeepSeek Parse error:", resultText, e);
+        Logger.error("DeepSeek", "Failed to parse JSON response", e);
         throw new Error("Failed to parse DeepSeek JSON response: " + e.message);
     }
 }
@@ -93,19 +94,15 @@ export async function getDeepSeekBalance(apiKey: string): Promise<string | null>
     if (!apiKey) return null;
     try {
         const response = await Native.batDeepSeekBalanceFetch(apiKey);
-        console.log("DeepSeek Balance Status:", response.status);
         if (!response.ok) {
-            console.log("DeepSeek Balance Error:", response.data);
+            Logger.warn("DeepSeek", `Balance request failed (HTTP ${response.status})`);
             return null;
         }
         const data = JSON.parse(response.data);
-        console.log("DeepSeek Balance Data:", data);
-        if (data && data.is_available && data.balance_infos && data.balance_infos.length > 0) {
-            const info = data.balance_infos[0];
-            return `${info.total_balance} ${info.currency}`;
-        }
+        const info = data?.is_available ? data.balance_infos?.[0] : null;
+        return info ? `${info.total_balance} ${info.currency}` : null;
     } catch (e) {
-        console.error("DeepSeek Balance Exception:", e);
+        Logger.warn("DeepSeek", "Balance request failed", e);
+        return null;
     }
-    return null;
 }

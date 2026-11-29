@@ -28,8 +28,6 @@ export class TranslationCache {
     private clearPending = false;
     private initPromise: Promise<void> | null = null;
     private globalGeneration = 0;
-    private channelGenerations = new Map<string, Set<{ valid: boolean }>>();
-    public cacheRevision = 0;
     private pending = new Map<string, { source: string; promise: Promise<string | null> }>();
     private saveTimeout: ReturnType<typeof setTimeout> | null = null;
     private savePromise: Promise<void> = Promise.resolve();
@@ -48,9 +46,9 @@ export class TranslationCache {
         try {
             const data = await Native.batCacheLoad();
             const parsed = data ? JSON.parse(data) : null;
-            if (parsed?.version === 3 && parsed.entries && typeof parsed.entries === "object") {
+            if (parsed?.version === 4 && parsed.entries && typeof parsed.entries === "object") {
                 for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith("v3:") || typeof value !== "string") continue;
+                    if (!key.startsWith("v4:") || typeof value !== "string") continue;
                     this.nativeKeys.add(key);
                     const bytes = cacheEntryBytes(key, value);
                     if (bytes > CACHE_ENTRY_BYTE_LIMIT) { this.changes.set(key, null); continue; }
@@ -66,20 +64,10 @@ export class TranslationCache {
 
     private handleBeforeUnload = () => { void this.performNativeSave(); };
 
-    public watchGeneration(key: string) {
-        const channel = key.split(":")[1];
+    /** Returns a check that turns false once the cache is cleared, so in-flight results are not written back. */
+    public generationGuard(): () => boolean {
         const generation = this.globalGeneration;
-        const token = { valid: true };
-        let watchers = this.channelGenerations.get(channel);
-        if (!watchers) this.channelGenerations.set(channel, watchers = new Set());
-        watchers.add(token);
-        return {
-            isCurrent: () => token.valid && generation === this.globalGeneration,
-            release: () => {
-                watchers.delete(token);
-                if (!watchers.size && this.channelGenerations.get(channel) === watchers) this.channelGenerations.delete(channel);
-            }
-        };
+        return () => generation === this.globalGeneration;
     }
 
     private remove(key: string) {
@@ -150,7 +138,7 @@ export class TranslationCache {
         this.savePromise = this.savePromise.then(async () => {
             while (this.clearPending || this.changes.size) {
                 const generation = this.globalGeneration;
-                const patch: CachePatch = { version: 3, clear: this.clearPending, entries: [], persist: false };
+                const patch: CachePatch = { version: 4, clear: this.clearPending, entries: [], persist: false };
                 let bytes = 0;
                 for (const [key, value] of this.changes) {
                     const size = cacheEntryBytes(key, value ?? "");
@@ -232,36 +220,15 @@ export class TranslationCache {
 
     has(key: string): boolean { return this.persistentCache.has(key); }
 
-    public clearChannel(channelId: string) {
-        this.channelGenerations.get(channelId)?.forEach(token => { token.valid = false; });
-        this.channelGenerations.delete(channelId); this.cacheRevision++;
-        const prefix = getChannelCachePrefix(channelId);
-        for (const key of this.persistentCache.keys()) if (key.startsWith(prefix)) this.remove(key);
-        for (const key of this.outgoingCache.keys()) if (key.startsWith(prefix)) {
-            this.outgoingBytes -= this.outgoingCache.get(key)!.bytes; this.outgoingCache.delete(key);
-        }
-        for (const [key, entry] of this.displayed) if (entry.cacheKey.startsWith(prefix)) {
-            this.displayedBytes -= entry.bytes; this.displayed.delete(key);
-        }
-        for (const key of this.pending.keys()) if (key.startsWith(prefix)) this.pending.delete(key);
-        this.saveToStorage();
-    }
-
     public clearAll() {
         this.persistentCache.clear(); this.persistentBytes = 0;
         this.outgoingCache.clear(); this.outgoingBytes = 0;
         this.displayed.clear(); this.displayedBytes = 0;
         this.pending.clear(); this.nativeKeys.clear(); this.changes.clear(); this.clearPending = true;
-        this.globalGeneration++; this.channelGenerations.clear(); this.cacheRevision++;
+        this.globalGeneration++;
         this.saveToStorage();
     }
 
-    public getChannelCount(channelId: string): number {
-        const prefix = getChannelCachePrefix(channelId);
-        let count = 0;
-        for (const key of this.persistentCache.keys()) if (key.startsWith(prefix)) count++;
-        return count;
-    }
     public getTotalCount(): number { return this.persistentCache.size; }
     get size(): number { return this.persistentCache.size; }
 }

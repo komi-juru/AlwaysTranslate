@@ -10,8 +10,7 @@ import { openPluginModal } from "@components/settings";
 import { findComponentByCodeLazy } from "@webpack";
 import { Menu, Popout, SelectedChannelStore, useRef, useState, useStateFromStores } from "@webpack/common";
 
-import { reScheduleAllWorkers } from "../api/translate";
-import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES, TRANSLATION_PRESETS } from "../constants";
+import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "../constants";
 import { addChannel, settings, updateChannel } from "../settings";
 import { DeepSeekIcon,GeminiIcon } from "./Icons";
 
@@ -41,10 +40,8 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
         translationEngine = "gemini",
         translateOutgoing = false,
         hideOriginal = false,
-        translationMode = "global",
-        APIEcoModeThreshold = 1,
-        APIMaxBatchWait = 0
-    } = settings.use(["channelList", "translationEngine", "translateOutgoing", "hideOriginal", "translationMode", "APIEcoModeThreshold", "APIMaxBatchWait"]);
+        translationMode = "global"
+    } = settings.use(["channelList", "translationEngine", "translateOutgoing", "hideOriginal", "translationMode"]);
 
 
     const channelConfig = channelList.find(c => c.id === channelId);
@@ -70,7 +67,6 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
         const engineLabel = (value: string) => value === "disable" ? "Off" : GLOBAL_ENGINE_OPTIONS.find(o => o.value === value)?.label ?? value;
         const currentEngine = channelConfig?.engine || "default";
         const currentLanguage = channelConfig?.lang || "auto";
-        const selectedPreset = TRANSLATION_PRESETS.find(p => p.threshold === APIEcoModeThreshold && p.wait === APIMaxBatchWait);
         return (
             <Menu.Menu navId="bat-translate-menu" onClose={() => setShow(false)} aria-label="AlwaysTranslate settings">
                 <Menu.MenuGroup label="This channel">
@@ -105,19 +101,6 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
                 <Menu.MenuSeparator />
                 <Menu.MenuGroup label="All channels — shared settings">
                     <Menu.MenuItem id="translation-scope" label={`Automatic scope: ${translationMode === "global" ? "All channels" : "Selected channels only"}`} disabled />
-                    <Menu.MenuItem id="eco-preset-select" label={`Batch timing: ${selectedPreset?.name ?? "Custom"}`}
-                        subtext="Gemini and DeepSeek · All channels">
-                        {TRANSLATION_PRESETS.map(preset => (
-                            <Menu.MenuRadioItem key={preset.name} id={`preset-${preset.name.toLowerCase()}`} group="bat-batch-preset"
-                                label={preset.name} subtext={`${preset.threshold} messages / ${preset.wait ? `up to ${preset.wait}s` : "no timer"}`}
-                                checked={selectedPreset === preset} dontCloseOnActionIf={() => true}
-                                action={() => {
-                                    settings.store.APIEcoModeThreshold = preset.threshold;
-                                    settings.store.APIMaxBatchWait = preset.wait;
-                                    reScheduleAllWorkers();
-                                }} />
-                        ))}
-                    </Menu.MenuItem>
                     <Menu.MenuCheckboxItem id="toggle-outgoing" label="Translate my outgoing messages" checked={translateOutgoing}
                         dontCloseOnActionIf={() => true} action={() => { settings.store.translateOutgoing = !settings.store.translateOutgoing; }} />
                     <Menu.MenuCheckboxItem id="toggle-hide-original" label="Hide original messages" checked={hideOriginal}

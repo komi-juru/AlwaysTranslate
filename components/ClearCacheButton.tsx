@@ -9,6 +9,7 @@ import { Heading as FormTitle } from "@components/Heading";
 import { Text as FormText } from "@components/Text";
 import { useState } from "@webpack/common";
 
+import { clearBackoff } from "../api/backoff";
 import { settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { showTranslationToast } from "../utils/toast";
@@ -27,7 +28,7 @@ export function ClearCacheButton() {
                 style={{ minWidth: "200px" }}
                 onClick={() => {
                     TranslationCache.getInstance().clearAll();
-                    settings.store.geminiQuotaLocks = {};
+                    clearBackoff();
                     settings.store._cacheVersion = (settings.store._cacheVersion || 0) + 1;
                     setCount(0);
                     showTranslationToast("All translation caches have been cleared.", "success");

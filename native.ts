@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { app,IpcMainInvokeEvent } from "electron";
+import { app, IpcMainInvokeEvent } from "electron";
 import fs from "fs/promises";
 import path from "path";
 
@@ -14,12 +14,12 @@ import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_PATCH_ENTRY_LIMIT, cac
 
 const requests = new Map<string, AbortController>();
 
-async function translationFetch(event: IpcMainInvokeEvent, requestId: string, url: string, init: RequestInit, timeout: number) {
+async function translationFetch(event: IpcMainInvokeEvent, requestId: string, url: string, init: RequestInit) {
     const key = event.sender.id + ":" + requestId;
     const controller = new AbortController();
     requests.set(key, controller);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.min(timeout, TRANSLATION_TIMEOUT_MS));
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, TRANSLATION_TIMEOUT_MS);
     try {
         const res = await fetch(url, { ...init, signal: controller.signal });
         return { ok: res.ok, status: res.status, data: await res.text(), retryAfter: res.headers?.get("retry-after") ?? null };
@@ -36,24 +36,20 @@ export async function batCancelRequest(event: IpcMainInvokeEvent, requestId: str
 }
 
 export async function batGeminiFetch(event: IpcMainInvokeEvent, apiUrl: string, apiKey: string, payload: string, requestId: string) {
-    return translationFetch(event, requestId, `${apiUrl}?key=${apiKey}`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: payload
-        }, 300000);
+    // The key goes in a header so it never appears in URLs, proxies or request logs.
+    return translationFetch(event, requestId, apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: payload
+    });
 }
 
 export async function batDeepSeekFetch(event: IpcMainInvokeEvent, apiUrl: string, apiKey: string, payload: string, requestId: string) {
     return translationFetch(event, requestId, apiUrl, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "Authorization": `Bearer ${apiKey}`
-            },
-            body: payload
-        }, 300000);
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+        body: payload
+    });
 }
 
 export async function batDeepSeekBalanceFetch(_: IpcMainInvokeEvent, apiKey: string) {
@@ -89,9 +85,9 @@ function loadCacheState() {
         const entries = new Map<string, { value: string; bytes: number }>();
         try {
             const parsed = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "AlwaysTranslateCache.json"), "utf-8"));
-            if (parsed?.version === 3 && parsed.entries && typeof parsed.entries === "object") {
+            if (parsed?.version === 4 && parsed.entries && typeof parsed.entries === "object") {
                 for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith("v3:") || typeof value !== "string") continue;
+                    if (!key.startsWith("v4:") || typeof value !== "string") continue;
                     const bytes = cacheEntryBytes(key, value);
                     if (bytes <= CACHE_ENTRY_BYTE_LIMIT) entries.set(key, { value, bytes });
                 }
@@ -103,7 +99,7 @@ function loadCacheState() {
 }
 
 function cacheSnapshot(entries: Map<string, { value: string; bytes: number }>) {
-    return JSON.stringify({ version: 3, entries: Object.fromEntries(Array.from(entries, ([key, entry]) => [key, entry.value])) });
+    return JSON.stringify({ version: 4, entries: Object.fromEntries(Array.from(entries, ([key, entry]) => [key, entry.value])) });
 }
 
 export async function batCacheLoad(_: IpcMainInvokeEvent): Promise<string> {
@@ -113,8 +109,8 @@ export async function batCacheLoad(_: IpcMainInvokeEvent): Promise<string> {
 
 export function batCacheSave(_: IpcMainInvokeEvent, patch: CachePatch): Promise<boolean> {
     const operation = cacheWrite.then(async () => {
-        if (patch?.version !== 3 || !Array.isArray(patch.entries) || patch.entries.length > CACHE_PATCH_ENTRY_LIMIT ||
-            !patch.entries.every(([key, value]) => typeof key === "string" && key.startsWith("v3:") &&
+        if (patch?.version !== 4 || !Array.isArray(patch.entries) || patch.entries.length > CACHE_PATCH_ENTRY_LIMIT ||
+            !patch.entries.every(([key, value]) => typeof key === "string" && key.startsWith("v4:") &&
                 (value === null || (typeof value === "string" && cacheEntryBytes(key, value) <= CACHE_ENTRY_BYTE_LIMIT)))) {
             throw new Error("Invalid cache patch");
         }

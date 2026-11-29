@@ -15,14 +15,20 @@ import { pluginStarted } from "../index";
 import { getChannelConfig, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { getCacheKey } from "../utils/hash";
-import { shouldTranslate } from "../utils/message";
+import { CUSTOM_EMOJI, resolveReadingLanguage, shouldTranslate, UNICODE_EMOJI, URL } from "../utils/message";
 import { LoadingIndicator } from "./LoadingIndicator";
 
 const CodeContainerClasses = findCssClassesLazy("markup");
 
-export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAccessory({ message }: { message: Message }) {
-    if (!pluginStarted) return null;
+// Incoming messages are always auto-detected; the channel language only applies to outgoing translation.
+const SOURCE_LANG = "auto";
 
+export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAccessory({ message }: { message: Message }) {
+    // Keep this check outside the hook-using component so hooks always run in the same order.
+    return pluginStarted ? <TranslationAccessoryContent message={message} /> : null;
+}, { noop: true });
+
+export function TranslationAccessoryContent({ message }: { message: Message }) {
     const {
         hideOriginal,
         showSeparator,
@@ -55,11 +61,7 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
 
     const { allowed, config } = getChannelConfig(message.channel_id);
 
-    const sourceLang = config?.lang ?? "auto";
-    let resolvedTarget: string = targetLang;
-    if (resolvedTarget === "auto") {
-        resolvedTarget = document.documentElement.lang.split("-")[0] || "en";
-    }
+    const resolvedTarget = resolveReadingLanguage(targetLang);
 
     // Quick skip checks for own messages and optimistic messages
     const isOwnMessage = skipOwnMessages && message.author?.id === UserStore.getCurrentUser()?.id;
@@ -71,7 +73,7 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
 
     const cache = TranslationCache.getInstance();
     const displayed = cache.getDisplayed(message.channel_id, message.id, message.content, resolvedTarget);
-    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, message.id, activeEngine, sourceLang, resolvedTarget, message.content);
+    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, message.id, activeEngine, SOURCE_LANG, resolvedTarget, message.content);
     let cachedTranslated = displayed?.text ?? cache.peek(cacheKey);
 
     // Outgoing cache fast-path: instantly display own sent translations
@@ -89,7 +91,7 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
         content: message.content,
         cacheKey,
         currentEngine: activeEngine,
-        sourceLang,
+        sourceLang: SOURCE_LANG,
         resolvedTarget,
         shouldTranslateContent,
         allowed,
@@ -115,8 +117,8 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
     if (error && !isTranslating) {
         return (
             <button className="bat-translation-retry" type="button" title={error}
-                aria-label="현재 채널의 실패한 번역 모두 재시도" onClick={retry}>
-                번역 실패 <span aria-hidden="true">↻</span>
+                aria-label="Retry all failed translations in this channel" onClick={retry}>
+                Translation failed <span aria-hidden="true">↻</span>
             </button>
         );
     }
@@ -133,10 +135,7 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
             <LoadingIndicator
                 displayColor={customColor}
                 topMargin={topMargin}
-                hideOriginal={hideOriginal}
-                showSeparator={showSeparator}
-                messageId={message.id}
-                channelId={message.channel_id}
+                showSeparator={!hideOriginal && showSeparator}
             />
         );
     }
@@ -145,11 +144,10 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
 
     if (!hideOriginal) {
         if (hideEmojis) {
-            displayText = displayText
-                .replace(/<a?:\w+:\d+>/g, "")
-                .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "");
+            displayText = displayText.replace(CUSTOM_EMOJI, "").replace(UNICODE_EMOJI, "");
         }
-        displayText = displayText.replace(/https?:\/\/[^\s>]+/g, "");
+        // The original message above already shows links; repeating them adds noise.
+        displayText = displayText.replace(URL, "");
     }
 
     return (
@@ -163,4 +161,4 @@ export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAcces
             })}
         </div>
     );
-}, { noop: true });
+}

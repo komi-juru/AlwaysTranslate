@@ -17,6 +17,7 @@ import {
     settings,
     updateChannel,
 } from "../settings";
+import { Logger } from "../utils/logger";
 import { showTranslationToast } from "../utils/toast";
 
 export interface PartialChannel {
@@ -104,7 +105,7 @@ export function ChannelManager() {
                 }
             }
         } catch (e) {
-            console.error("[AlwaysTranslate] Channel map error:", e);
+            Logger.error("ChannelManager", "Failed to build channel list", e);
         }
         opts.sort((a, b) => {
             if (a.isDm !== b.isDm) return a.isDm ? 1 : -1;

@@ -19,7 +19,6 @@ import { ClearCacheButton } from "./components/ClearCacheButton";
 import { ColorPickerInput } from "./components/ColorPickerInput";
 import { GithubLinkInjector } from "./components/GithubLinkInjector";
 import { TranslateHeaderButton } from "./components/HeaderBarIcon";
-import { SettingsPresets } from "./components/SettingsPresets";
 import { TranslationAccessory } from "./components/TranslationAccessory";
 import { normalizeTranslationEngines, settings } from "./settings";
 import { TranslationCache } from "./utils/cache";
@@ -43,7 +42,6 @@ settings.def.ui_apiKeys.component = () => <ApiKeysManager />;
 
 settings.def.ui_translationColor.component = ColorPickerInput;
 settings.def.ui_clearCache.component = ClearCacheButton;
-settings.def.ui_presets.component = () => <SettingsPresets />;
 
 export let pluginStarted = false;
 

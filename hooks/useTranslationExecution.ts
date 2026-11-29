@@ -75,6 +75,13 @@ export function useTranslationExecution({
             return;
         }
 
+        if (TranslationCache.getInstance().peek(cacheKey) === "") {
+            TranslationCache.getInstance().get(cacheKey);
+            setIsTranslating(false);
+            setTranslatedText(null);
+            return;
+        }
+
         if (!content || !allowed || skipMessage || !shouldTranslateContent || currentEngine === "disable") {
             setIsTranslating(false);
             setTranslatedText(null);
@@ -90,7 +97,7 @@ export function useTranslationExecution({
             inFlight.current = true;
 
             const cache = TranslationCache.getInstance();
-            const generation = cache.watchGeneration(cacheKey);
+            const isCurrent = cache.generationGuard();
             let promise = cache.getPending(cacheKey, content);
             if (!promise) {
                 promise = safeTranslate(
@@ -100,7 +107,10 @@ export function useTranslationExecution({
                     currentEngine,
                     { gemini: geminiApiKey || "", deepseek: deepseekApiKey || "" },
                     channelId,
-                    messageId
+                    messageId,
+                    undefined,
+                    false,
+                    () => { if (isCurrent()) cache.set(cacheKey, "", currentEngine); }
                 );
                 cache.setPending(cacheKey, content, promise);
             }
@@ -108,7 +118,7 @@ export function useTranslationExecution({
             setIsTranslating(true);
             try {
                 const result = await promise;
-                if (!generation.isCurrent()) return;
+                if (!isCurrent()) return;
                 if (result) cache.set(cacheKey, result, currentEngine);
                 if (!cancelled) {
                     if (result) cache.rememberDisplayed(channelId, messageId, content, resolvedTarget, cacheKey);
@@ -116,9 +126,8 @@ export function useTranslationExecution({
                 }
             } catch (e) {
                 Logger.warn("Translate", "Translation request failed", e);
-                if (!cancelled && generation.isCurrent()) setFailure({ key: requestKey, message: e instanceof Error ? e.message : "Translation failed" });
+                if (!cancelled && isCurrent()) setFailure({ key: requestKey, message: e instanceof Error ? e.message : "Translation failed" });
             } finally {
-                generation.release();
                 if (!cancelled) {
                     inFlight.current = false;
                     setIsTranslating(false);

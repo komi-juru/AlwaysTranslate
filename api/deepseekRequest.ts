@@ -6,9 +6,9 @@
 
 import { PluginNative } from "@utils/types";
 
+import { withRequestBackoff } from "./backoff";
 import { httpError } from "./errors";
 import { nativeRequest } from "./nativeRequest";
-import { withRequestBackoff } from "./requestBackoff";
 
 const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
 

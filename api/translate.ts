@@ -6,11 +6,8 @@
 
 import { getChannelConfig, settings } from "../settings";
 import { splitTranslationText } from "../utils/batching";
-import { PLAIN_MENTION_PATTERN, shouldTranslate } from "../utils/message";
-import { describeGeminiQuotaLock, getGeminiActiveQuotaLock, showGeminiQuotaToast } from "./breaker";
-import { AiChannelWorker, aiWorkers, reScheduleAllWorkers,resetAllWorkers } from "./worker";
-
-export { reScheduleAllWorkers };
+import { IS_CUSTOM_EMOJI, IS_USER_MENTION, PROTECTED_CONTENT, shouldTranslate, UNICODE_EMOJI } from "../utils/message";
+import { AiChannelWorker, aiWorkers, resetAllWorkers } from "./worker";
 
 export function resetTranslationQueues() {
     resetAllWorkers();
@@ -54,14 +51,6 @@ async function translateChunk(
         const isDeepSeek = engine.startsWith("deepseek");
         const engineKey = isDeepSeek ? apiKeys.deepseek : apiKeys.gemini;
 
-        if (!isDeepSeek) {
-            const activeLock = getGeminiActiveQuotaLock(engineKey);
-            if (activeLock) {
-                showGeminiQuotaToast(activeLock.kind, activeLock.until);
-                throw new Error(describeGeminiQuotaLock(activeLock.kind, activeLock.until));
-            }
-        }
-
         const result = await new Promise<string>((resolve, reject) => {
             const { config } = getChannelConfig(channelId);
             const dmPrompt = customPrompt ?? config?.aiCustomPrompt ?? "";
@@ -79,16 +68,7 @@ async function translateChunk(
             });
         });
 
-        if (result !== "") {
-            return result;
-        }
-
-        if (!isDeepSeek) {
-            const retryLock = getGeminiActiveQuotaLock(engineKey);
-            if (retryLock) showGeminiQuotaToast(retryLock.kind, retryLock.until);
-        }
-
-        return "";
+        return result;
     }
 
     // Default fallback (should not be reached unless engine is unknown)
@@ -98,52 +78,17 @@ async function translateChunk(
 
 
 // --- Tokenizer Helpers ---
-const PRESERVE_BASE = new RegExp(/\[\s*token\d+\s*\]|<@[!&]?\d+>|<#\d+>|<[^>]+>|https?:\/\/[^\s]+|```[\s\S]*?```|`[^`]+`/.source + "|" + PLAIN_MENTION_PATTERN.source, "gimu");
-
-export function getAiBatchState(channelId: string, messageId: string) {
-    const worker = aiWorkers.get(channelId);
-    if (!worker) return null;
-
-    const task = Array.from(worker.registry.values()).find(t => t.messageId === messageId);
-    if (!task) return null;
-
-    if (task.status === "PROCESSING") {
-        return { isProcessing: true, isFired: true };
-    }
-
-    if (worker.state === "PROCESSING") {
-        return {
-            deadline: Date.now() + 5000,
-            leaderIds: worker.leaderIds,
-            isProcessing: false,
-            isFired: false,
-            isPaused: true
-        };
-    }
-
-    const ecoThreshold = settings.store.APIEcoModeThreshold || 1;
-    const maxWaitMs = (settings.store.APIMaxBatchWait ?? 0) * 1000;
-    return {
-        deadline: worker.deadline,
-        leaderIds: worker.leaderIds,
-        isProcessing: false,
-        isFired: false,
-        ecoProgress: (worker.thresholdMetTime || worker.getQueuedCount() >= ecoThreshold) ? 1 : worker.getQueuedCount() / ecoThreshold,
-        startTime: worker.firstMessageTime,
-        maxWaitMs
-    };
-}
 
 function tokenizeText(text: string, hideEmojis: boolean, hideMentions: boolean): { textToTranslate: string, tokens: string[] } {
     const tokens: string[] = [];
-    let textToTranslate = text.replace(PRESERVE_BASE, match => {
-        if (hideMentions && /^<@[!&]?\d+>$/.test(match)) return "";
-        if (hideEmojis && /^<a?:\w+:\d+>$/.test(match)) return "";
+    let textToTranslate = text.replace(PROTECTED_CONTENT, match => {
+        if (hideMentions && IS_USER_MENTION.test(match)) return "";
+        if (hideEmojis && IS_CUSTOM_EMOJI.test(match)) return "";
         const id = tokens.length;
         tokens.push(match);
         return `[token${id}]`;
     });
-    if (hideEmojis) textToTranslate = textToTranslate.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "");
+    if (hideEmojis) textToTranslate = textToTranslate.replace(UNICODE_EMOJI, "");
 
     return { textToTranslate, tokens };
 }
@@ -169,7 +114,8 @@ export async function safeTranslate(
     channelId?: string,
     messageId?: string,
     customPrompt?: string,
-    outgoing = false
+    outgoing = false,
+    onUnchanged?: () => void
 ): Promise<string | null> {
     if (!shouldTranslate(content, targetLang)) return null;
 
@@ -188,7 +134,10 @@ export async function safeTranslate(
     );
 
     if (!result) return null;
-    if (result === textToTranslate) return outgoing ? content : null;
+    if (result === textToTranslate) {
+        if (!outgoing) onUnchanged?.();
+        return outgoing ? content : null;
+    }
 
     // Restore tokens
     return restoreTokens(result, tokens);

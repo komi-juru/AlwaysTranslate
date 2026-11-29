@@ -10,7 +10,7 @@ Real-time AI translation for Vencord.
 ## Features
 
 - **AI Translation** – Context-aware translations that preserve tone and slang.
-- **Eco Mode** – Reduce API costs by grouping messages together.
+- **Automatic batching** – Messages that arrive together share one API request, keeping costs and rate limits down.
 - **Outgoing Translation** – Write in your language and send translated messages while keeping the original visible.
 - **Per-Channel Settings** – Configure different languages and translation engines for each server or DM.
 
@@ -67,6 +67,8 @@ Configure your API key in the plugin settings.
 ## Privacy
 
 This plugin does not collect personal data. However, messages are sent to your chosen AI API; please use caution in channels with sensitive information.
+
+Translations are cached locally in `AlwaysTranslateCache.json` in Discord's user data folder (up to 8 MB), including the original message text. Use **Clear All Caches** in the plugin settings to delete it.
 > **Disclaimer:** This plugin is not officially supported by Vencord.
 
 ## Development checks

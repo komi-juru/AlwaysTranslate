@@ -8,6 +8,7 @@ import { MessageStore, UserStore } from "@webpack/common";
 
 import { LANGUAGES } from "../constants";
 import { settings } from "../settings";
+import { proseOf } from "../utils/message";
 import { requestDeepSeek } from "./deepseekRequest";
 import { fetchGeminiAPI } from "./gemini";
 import { aiRequestLimiters } from "./requestLimiter";
@@ -36,9 +37,7 @@ export function getRecentLanguageSample(channelId: string) {
     for (const message of candidates.reverse()) {
         if (message.author?.id === currentUser || !message.author || message.author.bot ||
             (message.type !== undefined && message.type !== 0 && message.type !== 19) || message.state === "SENDING") continue;
-        const text = message.content
-            .replace(/<[^>]+>|https?:\/\/[^\s]+|```[\s\S]*?```|`[^`]+`/g, " ")
-            .trim();
+        const text = proseOf(message.content);
         if ((text.match(/\p{L}/gu)?.length ?? 0) < 2) continue;
         return { id: message.id, text: text.slice(0, 2000) };
     }

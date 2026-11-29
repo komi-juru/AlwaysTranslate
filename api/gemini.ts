@@ -7,13 +7,13 @@
 import { PluginNative } from "@utils/types";
 
 import { GEMINI_TEMPERATURE } from "../constants";
-import { type GeminiQuotaKind, settings } from "../settings";
+import { settings } from "../settings";
 import { Logger } from "../utils/logger";
+import { withRequestBackoff } from "./backoff";
 import { validateBatchTranslations } from "./batchResponse";
-import { httpError, parseRetryAfter } from "./errors";
+import { httpError } from "./errors";
 import { buildBatchTranslationPrompt, buildBatchUserPromptContext } from "./geminiPrompt";
 import { nativeRequest } from "./nativeRequest";
-import { withRequestBackoff } from "./requestBackoff";
 
 const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
 
@@ -29,49 +29,24 @@ const getApiUrl = (modelName?: string) => {
 };
 
 
-function classifyGeminiQuota(rawText: string, errData: any): GeminiQuotaKind | null {
-    const parts: string[] = [];
-    if (rawText) parts.push(rawText);
-    if (errData?.error?.message) parts.push(String(errData.error.message));
-    if (errData?.error?.details) parts.push(JSON.stringify(errData.error.details));
-
-    const text = parts.join(" ").toLowerCase();
-
-    if (
-        text.includes("per day") ||
-        text.includes("daily") ||
-        text.includes("rpd") ||
-        text.includes("requestsperday") ||
-        text.includes("perday")
-    ) {
-        return "rpd";
+/** Gemini reports per-day quota exhaustion and its own retry delay inside the 429 error details. */
+function geminiRateLimitError(raw: string, retryAfter: string | null) {
+    const error = httpError(429, raw, retryAfter) as ReturnType<typeof httpError> & { dailyQuota?: boolean };
+    let details = "";
+    try {
+        const body = JSON.parse(raw);
+        details = String(body?.error?.message ?? "") + " " + JSON.stringify(body?.error?.details ?? []);
+    } catch {
+        details = raw;
     }
-
-    if (
-        text.includes("token") ||
-        text.includes("tpm") ||
-        text.includes("tokens per minute") ||
-        text.includes("input tokens") ||
-        text.includes("output tokens") ||
-        text.includes("tokensperminute")
-    ) {
-        return "tpm";
+    const retryDelay = details.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    if (retryDelay) error.retryAfterMs = Math.max(error.retryAfterMs, Number(retryDelay[1]) * 1000);
+    if (/per ?day|daily/i.test(details)) {
+        error.dailyQuota = true;
+        error.message = "Daily quota reached.";
     }
-
-    if (
-        text.includes("per minute") ||
-        text.includes("rpm") ||
-        text.includes("requestsperminute") ||
-        text.includes("minute") ||
-        text.includes("retrydelay")
-    ) {
-        return "rpm";
-    }
-
-    return null;
+    return error;
 }
-
-
 
 // --- Helper: Unified API Fetch & Error Handling ---
 export function fetchGeminiAPI(payload: any, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
@@ -94,66 +69,24 @@ async function fetchGeminiResponse(payload: any, engine: string, apiKey: string,
     }
 
     if (!res.ok) {
-        // Parse Structured Errors
-        let isDailyQuota = false;
-        let errData: any = null;
-        try {
-            errData = JSON.parse(res.data);
-            if (res.status === 429 && errData?.error?.status === "RESOURCE_EXHAUSTED") {
-                const details = JSON.stringify(errData.error.details || []);
-                const msg = errData.error.message || "";
-                // Only treat as daily if it explicitly says per day or daily
-                if (msg.includes("per day") || details.includes("per day") || msg.includes("daily")) {
-                    isDailyQuota = true;
-                }
-            }
-        } catch (e) {
-            // Fallback parsing
-            if (res.status === 429 && res.data?.includes("per day")) {
-                isDailyQuota = true;
-            }
-        }
-
-        let quotaKind: GeminiQuotaKind | null = null;
-        if (res.status === 429) {
-            quotaKind = classifyGeminiQuota(String(res.data), errData);
-        }
-
-        if (quotaKind || isDailyQuota) {
-            const quotaMessage = quotaKind === "rpd"
-                ? "Gemini quota exceeded."
-                : quotaKind === "tpm"
-                    ? "Gemini token limit exceeded."
-                    : "Gemini rate limit exceeded.";
-
-            const err = new Error(quotaMessage) as Error & { quotaKind?: GeminiQuotaKind };
-            err.quotaKind = quotaKind || "rpd";
-            throw Object.assign(err, { status: res.status, retryAfterMs: parseRetryAfter(res.retryAfter) });
-        }
-
-        throw httpError(res.status, String(res.data), res.retryAfter);
+        throw res.status === 429 ? geminiRateLimitError(String(res.data), res.retryAfter) : httpError(res.status, String(res.data), res.retryAfter);
     }
 
+    let data: any;
     try {
-        const data = JSON.parse(res.data);
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-        if (!text) {
-            Logger.warn("Gemini", "Safety filter triggered or empty response", data);
-            throw new Error(data?.promptFeedback?.blockReason || ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"].includes(data?.candidates?.[0]?.finishReason) ? "Response blocked by safety filters" : "Empty response from Gemini API");
-        }
-
-        return text.trim();
-    } catch (e: any) {
-        if (e.message?.includes("Quota Exceeded")) throw e;
-        if (e.message?.includes("safety filters") || e.message?.includes("Empty response")) throw e;
+        data = JSON.parse(res.data);
+    } catch (e) {
         Logger.warn("Gemini", "Failed to parse API response", e);
-        throw new Error(`Gemini returned an invalid response: ${e.message}`);
+        throw new Error(`Gemini returned an invalid response: ${e instanceof Error ? e.message : e}`);
     }
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+        Logger.warn("Gemini", "Safety filter triggered or empty response", data);
+        const blocked = data?.promptFeedback?.blockReason || ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"].includes(data?.candidates?.[0]?.finishReason);
+        throw new Error(blocked ? "Response blocked by safety filters" : "Empty response from Gemini API");
+    }
+    return text.trim();
 }
-
-
-
 
 export async function translateBatchWithGemini(
     channelId: string,

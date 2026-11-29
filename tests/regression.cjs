@@ -25,15 +25,16 @@ test("API errors distinguish credentials, permissions, balance, quota, service a
     assert.equal(error.status, 403); assert.match(error.message, /Access denied/);
 });
 
-test("indefinite economy mode dispatches after 10 seconds", async t => {
+test("messages queued within the batch window share one request that later messages cannot delay", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const e = environment(); let calls = 0;
-    e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { calls++; return [{ id: "deadline", text: "translated" }]; };
+    e.mocks["api/gemini.ts"].translateBatchWithGemini = async (_, messages) => { calls++; return messages.map(m => ({ id: m.id, text: "translated" })); };
     const { AiChannelWorker, aiWorkers } = e.load("api/worker.ts");
     const worker = new AiChannelWorker("123"); aiWorkers.set("123", worker);
-    const job = task("deadline"); worker.enqueue(job);
-    t.mock.timers.tick(9999); assert.equal(worker.registry.size, 1);
-    assert.equal(calls, 0); t.mock.timers.tick(2); assert.equal(await job.result, "translated"); await tick();
+    const first = task("first"), second = task("second"); worker.enqueue(first);
+    t.mock.timers.tick(150); worker.enqueue(second);
+    t.mock.timers.tick(49); assert.equal(calls, 0); assert.equal(worker.registry.size, 2);
+    t.mock.timers.tick(1); assert.deepEqual(await Promise.all([first.result, second.result]), ["translated", "translated"]); await tick();
     assert.equal(worker.registry.size, 0); assert.equal(aiWorkers.size, 0); assert.equal(calls, 1);
 });
 
@@ -66,12 +67,12 @@ test("native IPC hangs are bounded and cancellation is forwarded", async t => {
 });
 
 function environment(extra = {}) {
-    const store = { APIEcoModeThreshold: 100, APIMaxBatchWait: 0, geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
+    const store = { geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
     const native = { batCacheLoad: async () => null, batCacheSave: async () => true };
     const mocks = {
         "settings.ts": { settings: { store }, getChannelConfig: id => ({ allowed: true, config: store.channelList.find(c => c.id === id) }) },
         "utils/logger.ts": { Logger: { warn() {}, error() {}, info() {} } },
-        "api/breaker.ts": { APIBreaker: { reportError: () => false }, getGeminiActiveQuotaLock: () => null, showApiToast() {}, setGeminiQuotaLock() {}, showGeminiQuotaToast() {} },
+        "api/notify.ts": { reportTranslationError() {}, showApiToast() {}, describeTranslationError: error => error?.backoffUntil ? error.message : load("api/errors.ts").describeApiError(error?.status ?? null, error?.code ?? null, error?.message ?? String(error)) },
         "api/gemini.ts": { translateBatchWithGemini: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
         "api/deepseek.ts": { translateBatchWithDeepSeek: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
         "@webpack/common": { useRef: value => ({ current: value }), useStateFromStores: (_, fn) => fn(), ApplicationStore: { getApplication: () => undefined } },
@@ -124,7 +125,7 @@ test("reset cancels a worker waiting for a request slot without sending", async 
 });
 
 test("reset aborts active requests and cancels chunks waiting for a slot", async () => {
-    const e = environment(); e.mocks["constants.ts"] = { GEMINI_BATCH_SIZE: 1, MAX_TRANSLATION_CHARS: 6000, BATCH_ACCUMULATION_TIME_GEMINI: 200 };
+    const e = environment(); e.mocks["constants.ts"] = { GEMINI_BATCH_SIZE: 1, MAX_TRANSLATION_CHARS: 6000, BATCH_DEBOUNCE_MS: 200 };
     const signals = []; let calls = 0;
     e.mocks["api/gemini.ts"].translateBatchWithGemini = async (...args) => { calls++; signals.push(args[6]); return new Promise(() => {}); };
     const { AiChannelWorker } = e.load("api/worker.ts");
@@ -134,49 +135,37 @@ test("reset aborts active requests and cancels chunks waiting for a slot", async
     assert.deepEqual(await Promise.all(jobs.map(job => job.result)), ["", "", ""]); await tick(); assert.equal(calls, 2);
 });
 
-test("cache keys isolate engines, channels, models, prompts, source language and text-processing options", async () => {
-    const e = environment(); const { getCacheKey } = e.load("utils/hash.ts");
+test("v4 cache keys use a SHA-256 settings fingerprint without storing prompts", async () => {
+    const e = environment(); const { getCacheKey, sha256Prefix128 } = e.load("utils/hash.ts");
     const key = (channel = "1", engine = "gemini", source = "auto") => getCacheKey(channel, "123", engine, source, "ko", "hello");
     const original = key();
-    assert.notEqual(original, key("2")); assert.notEqual(original, key("1", "deepseek")); assert.notEqual(original, key("1", "gemini", "en"));
+    assert.equal(sha256Prefix128("abc"), "ba7816bf8f01cfea414140de5dae2223");
+    assert.match(original, /^v4:[0-9a-f]{32}:hello$/); assert.equal(original, key("2"));
+    assert.notEqual(original, key("1", "deepseek")); assert.notEqual(original, key("1", "gemini", "en"));
     e.store.geminiModel = "gemini-b"; assert.notEqual(original, key()); e.store.geminiModel = "gemini-a";
-    e.store.channelList = [{ id: "1", aiCustomPrompt: "formal" }]; assert.notEqual(original, key()); e.store.channelList = [];
+    e.store.channelList = [{ id: "1", aiCustomPrompt: "formal private prompt" }]; assert.notEqual(original, key()); assert.equal(key().includes("formal private prompt"), false); e.store.channelList = [];
     e.store.hideEmojis = true; assert.notEqual(original, key());
-});
-
-test("channel clear removes AI, outgoing and pending entries without affecting other channels", async () => {
-    const e = environment(); const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
-    cache.set("v3:1:ai", "AI", "gemini"); cache.set("v3:1:deepseek", "DeepSeek", "deepseek"); cache.set("v3:2:ai", "Other", "gemini");
-    cache.setOutgoing("1", "sent", "original"); cache.setOutgoing("2", "sent", "other original");
-    cache.setPending("v3:1:pending", "source", Promise.resolve("result"));
-    const generation = cache.watchGeneration("v3:1:ai"), otherGeneration = cache.watchGeneration("v3:2:ai");
-    cache.clearChannel("1");
-    assert.equal(cache.getChannelCount("1"), 0); assert.equal(cache.peek("v3:2:ai"), "Other");
-    assert.equal(cache.getOutgoing("1", "sent"), undefined); assert.equal(cache.getOutgoing("2", "sent"), "other original");
-    assert.equal(cache.getPending("v3:1:pending", "source"), undefined);
-    assert.equal(generation.isCurrent(), false); assert.equal(otherGeneration.isCurrent(), true); generation.release(); otherGeneration.release();
-    await cache.flush();
 });
 
 test("cache clear invalidates in-flight results and rejected pending requests are cleaned", async () => {
     const e = environment(); const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
-    const generation = cache.watchGeneration("v3:1:key"); cache.clearAll(); assert.equal(generation.isCurrent(), false); generation.release();
-    const rejected = Promise.reject(Error("network")); cache.setPending("v3:1:key", "source", rejected);
-    await tick(); assert.equal(cache.getPending("v3:1:key", "source"), undefined); await cache.flush();
+    const isCurrent = cache.generationGuard(); cache.clearAll(); assert.equal(isCurrent(), false); assert.equal(cache.generationGuard()(), true);
+    const rejected = Promise.reject(Error("network")); cache.setPending("v4:settings:key", "source", rejected);
+    await tick(); assert.equal(cache.getPending("v4:settings:key", "source"), undefined); await cache.flush();
 });
 
 test("cache failed saves remain dirty and can be retried", async () => {
     const e = environment(); let calls = 0, saved;
     e.native.batCacheSave = async value => { saved = value; return ++calls > 1; };
-    const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); cache.set("v3:1:key", "translation", "gemini");
-    await cache.flush(); await cache.flush(); assert.equal(calls, 2); assert.equal(saved.version, 3);
+    const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); cache.set("v4:settings:key", "translation", "gemini");
+    await cache.flush(); await cache.flush(); assert.equal(calls, 2); assert.equal(saved.version, 4);
 });
 
-test("legacy caches are not reused; version 3 survives reload", async () => {
-    for (const version of [2, 3]) {
-        const e = environment(); e.native.batCacheLoad = async () => JSON.stringify({ version, entries: { "v3:1:key": "saved" } });
+test("legacy caches are not reused; version 4 survives reload", async () => {
+    for (const version of [2, 3, 4]) {
+        const e = environment(); e.native.batCacheLoad = async () => JSON.stringify({ version, entries: { "v4:settings:key": "saved" } });
         const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); await cache.init();
-        assert.equal(cache.peek("v3:1:key"), version === 3 ? "saved" : undefined);
+        assert.equal(cache.peek("v4:settings:key"), version === 4 ? "saved" : undefined);
     }
 });
 
@@ -384,7 +373,7 @@ test("automatic rendering follows channel engines and scope and retains own outg
         peek: key => key.includes('"gemini"') ? "old manual translation" : undefined,
         getOutgoing: () => "my original message"
     }) } };
-    const { TranslationAccessory } = e.load("components/TranslationAccessory.tsx");
+    const { TranslationAccessoryContent: TranslationAccessory } = e.load("components/TranslationAccessory.tsx");
     const message = { id: "123456789012345678", channel_id: "123", content: "hello", author: { id: "other" } };
     assert.ok(TranslationAccessory({ message })); assert.equal(execution.currentEngine, "deepseek"); assert.equal(execution.cachedTranslated, undefined);
     assert.equal(parserOptions.allowGameMentions, true); assert.equal(parserOptions.authorId, "other");
@@ -409,7 +398,7 @@ test("automatic execution skips excluded channels and disabled engines and share
         e.mocks["@webpack/common"].useEffect = fn => effects.push(fn);
         e.mocks["api/translate.ts"] = { safeTranslate: () => { calls++; return result.promise; } };
         e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({
-            watchGeneration: () => ({ isCurrent: () => true, release() {} }), getPending: () => mode === "pending" ? result.promise : undefined,
+            peek: () => undefined, generationGuard: () => () => true, getPending: () => mode === "pending" ? result.promise : undefined,
             setPending() {}, rememberDisplayed() {}, set: (...args) => writes.push(args)
         }) } };
         const { useTranslationExecution } = e.load("hooks/useTranslationExecution.ts");
@@ -624,7 +613,7 @@ test("cancellation and unchanged translations show no retry error; late failures
 
 test("API failures propagate through the worker to message retries, including reported errors", async () => {
     for (const handled of [false, true]) {
-        const e = environment(); e.mocks["api/breaker.ts"].APIBreaker.reportError = () => handled;
+        const e = environment(); if (handled) e.mocks["api/notify.ts"].reportTranslationError = () => {};
         e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Error("Invalid API key"); };
         const { safeTranslate } = e.load("api/translate.ts");
         await assert.rejects(safeTranslate("hello", "auto", "ko", "gemini", { gemini: "key", deepseek: "" }, "123", ""), /Invalid API key/);
@@ -704,7 +693,6 @@ test("long message translations reassemble in source order and retain code and l
 
 test("a failed long-message fragment rejects the complete translation without returning partial text", async () => {
     const e = environment(); let calls = 0;
-    e.mocks["api/breaker.ts"].APIBreaker.reportError = () => true;
     e.mocks["api/gemini.ts"].translateBatchWithGemini = async (_, messages) => {
         if (++calls === 2) throw Error("second fragment failed");
         return messages.map(m => ({ id: m.id, text: "partial translation" }));
@@ -719,7 +707,6 @@ test("a failed long-message fragment rejects the complete translation without re
 test("expired active requests abort even when newer work is queued", async t => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
     const e = environment(); let firstSignal, calls = 0;
-    e.mocks["api/breaker.ts"].APIBreaker.reportError = () => true;
     e.mocks["api/gemini.ts"].translateBatchWithGemini = (_, messages, ...args) => {
         if (++calls > 1) return Promise.resolve(messages.map(m => ({ id: m.id, text: "new result" })));
         firstSignal = args[4];
@@ -730,8 +717,8 @@ test("expired active requests abort even when newer work is queued", async t => 
     t.mock.timers.tick(10000); await tick(); assert.ok(firstSignal);
     t.mock.timers.tick(45000); const next = task("next"); worker.enqueue(next);
     t.mock.timers.tick(5000); assert.equal(await old.result, ""); await tick();
-    assert.equal(firstSignal.aborted, true); assert.equal(worker.registry.has("next"), true);
-    worker.flushNow(); assert.equal(await next.result, "new result"); await tick(); assert.equal(worker.registry.size, 0);
+    // Work that waited behind the expired request is sent as soon as the slot frees up.
+    assert.equal(firstSignal.aborted, true); assert.equal(await next.result, "new result"); await tick(); assert.equal(worker.registry.size, 0);
 });
 
 
@@ -772,8 +759,7 @@ test("work arriving during an active wave retains its original accumulation time
 test("Gemini errors and quota failures do not cancel an active DeepSeek batch", async () => {
     for (const quota of [false, true]) {
         const e = environment(), deepseek = deferred(); let signal;
-        e.mocks["api/breaker.ts"].APIBreaker.reportError = () => true;
-        e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Object.assign(Error("Gemini failed"), quota ? { quotaKind: "rpm" } : {}); };
+            e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Object.assign(Error("Gemini failed"), quota ? { status: 429, dailyQuota: true } : {}); };
         e.mocks["api/deepseek.ts"].translateBatchWithDeepSeek = (...args) => { signal = args[6]; return deepseek.promise; };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
         const a = task("a"), b = task("b"); b.engine = "deepseek";
@@ -786,7 +772,6 @@ test("Gemini errors and quota failures do not cancel an active DeepSeek batch", 
 
 test("a failed batch does not discard other batches using the same engine", async () => {
     const e = environment(), calls = [];
-    e.mocks["api/breaker.ts"].APIBreaker.reportError = () => true;
     e.mocks["api/gemini.ts"].translateBatchWithGemini = async (_, messages) => {
         calls.push(messages[0].id);
         if (messages[0].id === "bad") throw Error("malformed response");
@@ -801,7 +786,6 @@ test("a failed batch does not discard other batches using the same engine", asyn
 
 test("work arriving during a failed batch remains queued and can run", async () => {
     const e = environment(), failing = deferred();
-    e.mocks["api/breaker.ts"].APIBreaker.reportError = () => true;
     e.mocks["api/gemini.ts"].translateBatchWithGemini = () => failing.promise;
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
     const first = task("first"), next = task("next"); next.engine = "deepseek";
@@ -813,7 +797,7 @@ test("work arriving during a failed batch remains queued and can run", async () 
 
 test("an unavailable error notification cannot strand queued translations", async () => {
     const e = environment();
-    e.mocks["api/breaker.ts"].APIBreaker.reportError = () => { throw Error("toast unavailable"); };
+    e.mocks["api/notify.ts"].reportTranslationError = () => { throw Error("toast unavailable"); };
     e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Error("API failed"); };
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
     const a = task("a"), b = task("b"); b.engine = "deepseek";
@@ -843,7 +827,7 @@ test("a channel backlog does not monopolize all global request slots", async () 
 
 test("backoff honors Retry-After, isolates credentials and models, and probes recovery only once", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-    const { withRequestBackoff } = environment().load("api/requestBackoff.ts");
+    const { withRequestBackoff } = environment().load("api/backoff.ts");
     const scope = { engine: "deepseek", apiKey: "key", model: "model", endpoint: "https://example.test" };
     let calls = 0;
     const limited = () => withRequestBackoff(scope, async () => { calls++; throw Object.assign(Error("rate limited"), { status: 429, retryAfterMs: 30000 }); });
@@ -859,7 +843,7 @@ test("backoff honors Retry-After, isolates credentials and models, and probes re
 
 test("temporary failures increase the pause; cancellation does not block healthy requests", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-    const { withRequestBackoff } = environment().load("api/requestBackoff.ts");
+    const { withRequestBackoff } = environment().load("api/backoff.ts");
     const scope = { engine: "gemini", apiKey: "key", model: "model", endpoint: "url" };
     const failure = () => withRequestBackoff(scope, async () => { throw Object.assign(Error("server unavailable"), { status: 503 }); });
     await assert.rejects(failure(), /server/); await assert.rejects(failure(), /2s/);
@@ -886,29 +870,6 @@ test("HTTP Retry-After values survive IPC and support seconds and dates", async 
         assert.equal(parseRetryAfter(response.retryAfter), 120000); assert.equal(parseRetryAfter("garbage"), 0);
         const future = new Date(Date.now() + 60000).toUTCString(); assert.ok(parseRetryAfter(future) >= 58000);
     } finally { global.fetch = previous; }
-});
-
-test("progress animates SVG without React state updates and pauses without scheduling frames", () => {
-    const e = environment(), previousRaf = global.requestAnimationFrame, previousCancel = global.cancelAnimationFrame;
-    const frames = new Map(); let id = 0, effect, stateUpdates = 0;
-    global.requestAnimationFrame = fn => { frames.set(++id, fn); return id; };
-    global.cancelAnimationFrame = frame => frames.delete(frame);
-    Object.assign(e.mocks["@webpack/common"], { useEffect: fn => { effect = fn; }, useState: () => { stateUpdates++; throw Error("animation must not use state"); } });
-    const ref = current => ({ current });
-    const props = { channelId: "1", status: "waiting", isLeader: true, paused: false, threshold: 10,
-        isPaused: ref(false), hasFired: ref(false), targetDeadline: ref(Infinity), targetEcoProgress: ref(0.3),
-        targetStartTime: ref(Date.now()), targetMaxWaitMs: ref(0), circleRef: ref({ style: {} }), svgRef: ref({ style: {} }), countRef: ref({ hidden: true, textContent: "" }) };
-    try {
-        const { useProgressAnimation } = e.load("hooks/useProgressAnimation.ts"); useProgressAnimation(props); let cleanup = effect();
-        for (let i = 0; i < 60; i++) { const [frame, fn] = frames.entries().next().value; frames.delete(frame); fn(); }
-        assert.equal(stateUpdates, 0); assert.equal(props.countRef.current.textContent, "3/10");
-        assert.notEqual(props.circleRef.current.style.strokeDashoffset, "38.000");
-        cleanup(); assert.equal(frames.size, 0);
-        props.paused = true; props.isPaused.current = true; useProgressAnimation(props); cleanup = effect();
-        assert.equal(frames.size, 0); assert.equal(props.svgRef.current.style.opacity, "0.5"); assert.equal(stateUpdates, 0);
-        assert.equal(e.load("utils/progressStore.ts").globalProgressStore.get("2"), 0);
-        cleanup?.();
-    } finally { global.requestAnimationFrame = previousRaf; global.cancelAnimationFrame = previousCancel; }
 });
 
 test("cache sends only changed entries, persists once per flush and refreshes visible entries for LRU", async () => {
@@ -968,15 +929,15 @@ test("native cache patches commit atomically and a failed rename preserves the p
     e.mocks["fs/promises"] = { ...realFs, rename: async (...args) => { if (fail) throw Error("rename denied"); return realFs.rename(...args); } };
     const native = e.load("native.ts");
     try {
-        assert.equal(await native.batCacheSave({}, { version: 3, clear: false, entries: [["v3:1:new", "new"]], persist: false }), true);
-        assert.equal(JSON.parse(fs.readFileSync(destination, "utf8")).entries["v3:1:new"], undefined);
+        assert.equal(await native.batCacheSave({}, { version: 4, clear: false, entries: [["v4:settings:new", "new"]], persist: false }), true);
+        assert.equal(JSON.parse(fs.readFileSync(destination, "utf8")).entries["v4:settings:new"], undefined);
         const quiet = t.mock.method(console, "error", () => {});
-        assert.equal(await native.batCacheSave({}, { version: 3, clear: false, entries: [["v3:1:old", null]], persist: true }), false);
+        assert.equal(await native.batCacheSave({}, { version: 4, clear: false, entries: [["v4:settings:old", null]], persist: true }), false);
         quiet.mock.restore(); assert.equal(JSON.parse(fs.readFileSync(destination, "utf8")).entries["v3:1:old"], "old");
         assert.equal(fs.existsSync(destination + ".tmp"), false);
         fail = false;
-        assert.equal(await native.batCacheSave({}, { version: 3, clear: false, entries: [["v3:1:old", null]], persist: true }), true);
-        assert.deepEqual(JSON.parse(fs.readFileSync(destination, "utf8")).entries, { "v3:1:new": "new" });
+        assert.equal(await native.batCacheSave({}, { version: 4, clear: false, entries: [["v4:settings:old", null]], persist: true }), true);
+        assert.deepEqual(JSON.parse(fs.readFileSync(destination, "utf8")).entries, { "v4:settings:new": "new" });
     } finally { for (const file of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, file)); fs.rmdirSync(dir); }
 });
 
@@ -1012,12 +973,12 @@ test("native cache writes serialize concurrent callers without losing either upd
     }, rename: async (...args) => { operations.push("rename"); return realFs.rename(...args); } };
     const native = e.load("native.ts");
     try {
-        const first = native.batCacheSave({}, { version: 3, clear: false, entries: [["v3:1:a", "a"]], persist: true });
-        const second = native.batCacheSave({}, { version: 3, clear: false, entries: [["v3:1:b", "b"]], persist: true });
+        const first = native.batCacheSave({}, { version: 4, clear: false, entries: [["v4:settings:a", "a"]], persist: true });
+        const second = native.batCacheSave({}, { version: 4, clear: false, entries: [["v4:settings:b", "b"]], persist: true });
         await started.promise; assert.deepEqual(operations, ["write"]);
         hold.resolve(); assert.deepEqual(await Promise.all([first, second]), [true, true]);
         assert.deepEqual(operations, ["write", "rename", "write", "rename"]);
-        assert.deepEqual(JSON.parse(fs.readFileSync(destination, "utf8")).entries, { "v3:1:a": "a", "v3:1:b": "b" });
+        assert.deepEqual(JSON.parse(fs.readFileSync(destination, "utf8")).entries, { "v4:settings:a": "a", "v4:settings:b": "b" });
     } finally { hold.resolve(); for (const file of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, file)); fs.rmdirSync(dir); }
 });
 
@@ -1046,7 +1007,6 @@ test("displayed references isolate languages and are removed by cache clearing a
     assert.equal(cache.getDisplayed("123", "message", "hello", "ko").text, "ko");
     assert.equal(cache.getDisplayed("123", "message", "hello", "ja").text, "ja");
     assert.equal(cache.getDisplayed("123", "message", "hello", "en"), undefined);
-    cache.clearChannel("123"); assert.equal(cache.getDisplayed("123", "message", "hello", "ko"), undefined);
     assert.ok(cache.getDisplayed("456", "message", "hello", "ko"));
     cache.remove("v3:456:ko"); assert.equal(cache.getDisplayed("456", "message", "hello", "ko"), undefined);
     remember("123", "ko", "v3:123:ko"); cache.clearAll();
@@ -1083,7 +1043,7 @@ test("accessory uses displayed cache identity after engine and model changes, bu
         execution = props; return { translatedText: props.cachedTranslated, isTranslating: false, error: null };
     } };
     const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
-    const { TranslationAccessory } = e.load("components/TranslationAccessory.tsx");
+    const { TranslationAccessoryContent: TranslationAccessory } = e.load("components/TranslationAccessory.tsx");
     const message = { id: "123456789012345678", channel_id: "123", content: "hello", author: { id: "other" } };
     TranslationAccessory({ message }); const originalKey = execution.cacheKey;
     cache.set(originalKey, "Korean", "gemini"); cache.rememberDisplayed("123", message.id, "hello", "ko", originalKey);
@@ -1185,30 +1145,6 @@ test("Gemini still repairs literal newlines and unescaped quotes in malformed JS
         [{ id: "a", text: 'line one\nHe said "hello".' }]);
 });
 
-test("channel deletion after a failed disk write cannot resurrect entries on the next save", async t => {
-    const e = environment(), files = new Map(), patches = []; let failRename = true;
-    e.mocks["fs/promises"] = {
-        readFile: async key => { if (!files.has(key)) throw Error("ENOENT"); return files.get(key); },
-        writeFile: async (key, value) => files.set(key, value),
-        rename: async (from, to) => { if (failRename) { failRename = false; throw Error("disk write failed"); } files.set(to, files.get(from)); files.delete(from); },
-        unlink: async key => files.delete(key)
-    };
-    const native = e.load("native.ts");
-    e.native.batCacheSave = patch => { patches.push(patch); return native.batCacheSave({}, patch); };
-    const quiet = t.mock.method(console, "error", () => {});
-    try {
-        const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
-        cache.set("v3:123:deleted", "old translation", "gemini"); await cache.flush();
-        cache.clearChannel("123"); cache.set("v3:456:kept", "other translation", "gemini"); await cache.flush();
-        assert.equal(cache.peek("v3:123:deleted"), undefined);
-        assert.deepEqual(JSON.parse([...files.values()][0]).entries, { "v3:456:kept": "other translation" });
-        assert.ok(patches.some(patch => patch.entries.some(([key, value]) => key === "v3:123:deleted" && value === null)));
-        const reloaded = environment(); reloaded.native.batCacheLoad = () => native.batCacheLoad({});
-        const restored = reloaded.load("utils/cache.ts").TranslationCache.getInstance(); await restored.init();
-        assert.equal(restored.peek("v3:123:deleted"), undefined); assert.equal(restored.peek("v3:456:kept"), "other translation"); await restored.flush();
-    } finally { quiet.mock.restore(); }
-});
-
 test("eviction after a rejected save sends a deletion for the possibly applied entry", async () => {
     const e = environment(), saved = new Map(), patches = []; let fail = true;
     e.mocks["constants.ts"] = { CACHE_MAX_SIZE: 1000, CACHE_PERSISTENT_MAX_SIZE: 1, CACHE_SAVE_DEBOUNCE: 5000 };
@@ -1288,8 +1224,8 @@ test("damaged protected tokens reject translations instead of silently losing or
  }
 });
 test("toast deduplication stays bounded while retaining recent repeats", () => {
- const e=environment(), shown=[]; delete e.mocks['api/breaker.ts']; e.mocks['utils/toast.ts']={showTranslationToast:text=>shown.push(text)};
- const {showApiToast}=e.load('api/breaker.ts');
+ const e=environment(), shown=[]; delete e.mocks['api/notify.ts']; e.mocks['utils/toast.ts']={showTranslationToast:text=>shown.push(text)};
+ const {showApiToast}=e.load('api/notify.ts');
  for(let i=0;i<101;i++)showApiToast('gemini','error '+i);
  showApiToast('gemini','error 100'); assert.equal(shown.length,101);
  showApiToast('gemini','error 0'); assert.equal(shown.length,102);
@@ -1310,18 +1246,6 @@ test("500 discarded previews leave no draft listeners; expiry and stop detach mo
  e.edit('안녕하세요');await e.handleOutgoingTranslation('123',{content:'안녕하세요'},()=>true);t.mock.timers.tick(1);
  e.resetOutgoingTranslations();assert.equal(listeners.size,0);t.mock.timers.tick(600000);assert.equal(listeners.size,0);
 });
-test("generation tracking releases 5000 channels and never revives invalidated requests", async () => {
- const cache=environment().load('utils/cache.ts').TranslationCache.getInstance();
- for(let i=0;i<5000;i++){
- const key='v3:'+i+':key',old=cache.watchGeneration(key);cache.clearChannel(String(i));
- const next=cache.watchGeneration(key);assert.equal(old.isCurrent(),false);old.release();assert.equal(next.isCurrent(),true);next.release();
- }
- assert.equal(cache.channelGenerations.size,0);
- const old=cache.watchGeneration('v3:1:key');cache.clearAll();const next=cache.watchGeneration('v3:1:key');old.release();
- assert.equal(old.isCurrent(),false);assert.equal(next.isCurrent(),true);next.release();assert.equal(cache.channelGenerations.size,0);await cache.flush();
-});
-
-
 test("outgoing reset cancels pending results even before the caller lifecycle changes", async () => {
  const e=outgoingEnvironment(),message={content:'안녕하세요'};
  e.store.previewOutgoing=false;const result=e.handleOutgoingTranslation('123',message,()=>true);
@@ -1345,7 +1269,7 @@ test("1000 mixed cache writes, deletions and save failures converge without stal
  const cache=e.load('utils/cache.ts').TranslationCache.getInstance();let seed=12345;
  for(let i=0;i<1000;i++){
  seed=(Math.imul(seed,1664525)+1013904223)>>>0;const channel=String(seed%5),key='v3:'+channel+':'+(seed%17);
- if(seed%19===0)cache.clearAll();else if(seed%7===0)cache.clearChannel(channel);else cache.set(key,'value '+i,'gemini');
+ if(seed%19===0)cache.clearAll();else if(seed%7===0)cache.remove(key);else cache.set(key,'value '+i,'gemini');
  if(i%3===0)await cache.flush();
  }
  recovered=true;await cache.flush();
@@ -1462,4 +1386,82 @@ test("game mentions retain raw identity for Discord native rendering", async () 
  assert.equal(await safeTranslate(source,'auto','ko','gemini',{gemini:'key',deepseek:''},'123',''),'translated:'+source);
  assert.equal(e.load('utils/message.ts').shouldTranslate('"<@$425438403819995145>"','ko'),false);
  await e.load('utils/cache.ts').TranslationCache.getInstance().flush();
+});
+
+
+test("unchanged results persist as bounded cache entries and skip requests on remount", async () => {
+ const e=environment();let calls=0,snapshot={version:4,entries:{}};
+ e.native.batCacheSave=async patch=>{if(patch.clear)snapshot.entries={};for(const [key,value]of patch.entries)value===null?delete snapshot.entries[key]:snapshot.entries[key]=value;return true;};
+ e.mocks['api/gemini.ts'].translateBatchWithGemini=async(_,messages)=>{calls++;return messages.map(m=>({id:m.id,text:m.text}));};
+ const props={...translationHookProps(),messageId:'',cacheKey:'v4:settings:key'};
+ const first=translationHookRunner(e,props);first.render();await tick();first.unmount();
+ const cache=e.load('utils/cache.ts').TranslationCache.getInstance();assert.equal(cache.peek(props.cacheKey),'');await cache.flush();
+ const second=translationHookRunner(e,props);second.render();await tick();assert.equal(calls,1);assert.equal(second.render().isTranslating,false);second.unmount();
+ const restored=environment();restored.native.batCacheLoad=async()=>JSON.stringify(snapshot);
+ const loaded=restored.load('utils/cache.ts').TranslationCache.getInstance();await loaded.init();assert.equal(loaded.peek(props.cacheKey),'');
+ cache.clearAll();const third=translationHookRunner(e,props);third.render();await tick();assert.equal(calls,2);third.unmount();await cache.flush();await loaded.flush();
+});
+test("empty work never marks content as unchanged", async () => {
+ const e=environment();let marks=0;e.mocks['api/gemini.ts'].translateBatchWithGemini=async(_,messages)=>messages.map(m=>({id:m.id,text:''}));
+ assert.equal(await e.load('api/translate.ts').safeTranslate('hello','auto','ko','gemini',{gemini:'key',deepseek:''},'123','',undefined,false,()=>marks++),null);assert.equal(marks,0);
+});
+
+test("Gemini daily quota pauses only that key and model until Pacific midnight and survives a restart", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 29, 12) });
+    const e = environment({ geminiQuotaLocks: { "raw-legacy-api-key": { rpmUntil: Date.now() + 1000 } } });
+    const { withRequestBackoff, getNextPacificMidnight } = e.load("api/backoff.ts");
+    const scope = { engine: "gemini", apiKey: "key", model: "model", endpoint: "url" };
+    let calls = 0;
+    const exhausted = () => withRequestBackoff(scope, async () => { calls++; throw Object.assign(Error("Daily quota reached."), { status: 429, dailyQuota: true }); });
+    await assert.rejects(exhausted(), /Daily quota/); await assert.rejects(exhausted(), /Resets/); assert.equal(calls, 1);
+    assert.equal(await withRequestBackoff({ ...scope, model: "other" }, async () => "other model"), "other model");
+    const locks = Object.entries(e.store.geminiQuotaLocks);
+    assert.equal(locks.length, 1); assert.match(locks[0][0], /^[0-9a-f]{32}$/); assert.equal(locks[0][1].rpdUntil, getNextPacificMidnight());
+    assert.ok(!JSON.stringify(e.store.geminiQuotaLocks).includes("key"));
+    const restarted = environment({ geminiQuotaLocks: e.store.geminiQuotaLocks });
+    await assert.rejects(restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => { calls++; }), /Daily quota/); assert.equal(calls, 1);
+    t.mock.timers.tick(getNextPacificMidnight() - Date.now());
+    assert.equal(await restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => "reset"), "reset");
+});
+
+test("Gemini 429 details become a daily quota flag or a retry delay", async () => {
+    const e = environment(); delete e.mocks["api/gemini.ts"];
+    const responses = {
+        daily: { error: { message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } },
+        minute: { error: { message: "Quota exceeded", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "37s" }] } }
+    };
+    let kind;
+    e.native.batGeminiFetch = async () => ({ ok: false, status: 429, retryAfter: null, data: JSON.stringify(responses[kind]) });
+    const { fetchGeminiAPI } = e.load("api/gemini.ts");
+    kind = "daily"; const daily = await fetchGeminiAPI({}, "model-a", "key").catch(error => error);
+    assert.equal(daily.dailyQuota, true); assert.match(daily.message, /Daily quota/);
+    kind = "minute"; const minute = await fetchGeminiAPI({}, "model-b", "key").catch(error => error);
+    assert.equal(minute.dailyQuota, undefined); assert.equal(minute.retryAfterMs, 37000);
+});
+
+test("paused-request toasts appear once per pause instead of once per failed batch", () => {
+    const e = environment(), shown = []; delete e.mocks["api/notify.ts"]; e.mocks["utils/toast.ts"] = { showTranslationToast: text => shown.push(text) };
+    const { reportTranslationError } = e.load("api/notify.ts");
+    for (let seconds = 30; seconds > 20; seconds--) {
+        reportTranslationError("gemini", Object.assign(Error(`API rate limit exceeded Try again in ${seconds}s.`), { backoffUntil: Date.now() + seconds * 1000, backoffReason: "API rate limit exceeded" }));
+    }
+    assert.deepEqual(shown, ["Gemini: API rate limit exceeded Try again in 30s."]);
+});
+
+test("Gemini API keys are sent in a header, never in the URL", async () => {
+    const e = environment(), previous = global.fetch; let url, headers;
+    global.fetch = async (target, options) => { url = target; headers = options.headers; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
+    try {
+        await e.load("native.ts").batGeminiFetch({ sender: { id: 1 } }, "https://example.test/model:generateContent", "secret", "{}", "id");
+        assert.equal(url, "https://example.test/model:generateContent"); assert.equal(headers["x-goog-api-key"], "secret");
+    } finally { global.fetch = previous; }
+});
+
+test("incoming and outgoing paths share one definition of text already in the target language", () => {
+    const { isAlreadyInLanguage, shouldTranslate } = environment().load("utils/message.ts");
+    for (const [text, lang] of [["오늘 Discord에서 만나자", "ko"], ["今日はDiscordで遊びます！", "ja"], ["Καλημέρα Discord", "el"], ["<@123> 안녕 https://example.test", "ko"]]) {
+        assert.equal(isAlreadyInLanguage(text, lang), true); assert.equal(shouldTranslate(text, lang), false);
+    }
+    for (const [text, lang] of [["hello everyone 안녕", "ko"], ["你好", "ja"], ["안녕 Привет", "ko"], ["Bonjour", "en"]]) assert.equal(isAlreadyInLanguage(text, lang), false);
+    assert.equal(isAlreadyInLanguage("Bonjour", "en", true), true);
 });
