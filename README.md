@@ -70,14 +70,3 @@ This plugin does not collect personal data. However, messages are sent to your c
 
 Translations are cached locally in `AlwaysTranslateCache.json` in Discord's user data folder (up to 8 MB), including the original message text. Use **Clear All Caches** in the plugin settings to delete it.
 > **Disclaimer:** This plugin is not officially supported by Vencord.
-
-## Development checks
-
-From the Vencord repository root, after installing dependencies:
-
-```bash
-pnpm test:ts
-pnpm build
-pnpm exec eslint src/userplugins/AlwaysTranslate
-node --test "src/userplugins/AlwaysTranslate/tests/*.test.cjs"
-```
