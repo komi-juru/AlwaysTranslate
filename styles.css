@@ -33,6 +33,10 @@
     40% { transform: scale(1); }
 }
 
+body.bat-translating-active * {
+    cursor: progress !important;
+}
+
 .bat-loading-wrapper {
     min-height: 1.375rem;
     display: flex;

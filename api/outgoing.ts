@@ -52,6 +52,7 @@ export function resetOutgoingTranslations() {
     pending.forEach(controller => controller.abort());
     pending.clear();
     clearDetectedLanguages();
+    document.body.classList.remove("bat-translating-active");
 }
 
 export async function handleOutgoingTranslation(channelId: string, message: MessageObject, isActive: () => boolean) {
@@ -84,6 +85,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
     const original = message.content;
     const originalDraft = DraftStore.getDraft(channelId, DraftType.ChannelMessage);
     const preview = settings.store.previewOutgoing;
+    document.body.classList.add("bat-translating-active");
     try {
         if (targetLang === "auto") {
             const timer = setTimeout(() => token.abort(), TRANSLATION_TIMEOUT_MS);
@@ -146,5 +148,6 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
         return { cancel: true };
     } finally {
         if (pending.get(channelId) === token) pending.delete(channelId);
+        if (pending.size === 0) document.body.classList.remove("bat-translating-active");
     }
 }
