@@ -9,10 +9,9 @@ Real-time AI translation for Vencord.
 
 ## Features
 
-- **AI Translation** – Context-aware translations that preserve tone and slang.
-- **Automatic batching** – Messages that arrive together share one API request, keeping costs and rate limits down.
-- **Outgoing Translation** – Write in your language and send translated messages while keeping the original visible.
-- **Per-Channel Settings** – Configure different languages and translation engines for each server or DM.
+- **AI translation** – Gemini or DeepSeek, keeping tone and slang.
+- **Outgoing translation** – Write in your language, send it translated.
+- **Per-channel settings** – Language and engine per server or DM.
 
 ---
 
