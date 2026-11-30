@@ -147,17 +147,14 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     }
 
     return (
-        <div className={containerClasses} style={{ marginTop: topMargin }}>
+        <div className={containerClasses} style={{ color: displayColor, marginTop: topMargin }}>
             {(!hideOriginal && showSeparator) && <div className="bat-separator" />}
-            {/* Only the text takes the translation color; the separator keeps the message text color. */}
-            <div style={{ color: displayColor }}>
-                {Parser.parse(displayText, true, {
-                    channelId: message.channel_id,
-                    messageId: message.id,
-                    authorId: message.author?.id,
-                    allowGameMentions: true
-                })}
-            </div>
+            {Parser.parse(displayText, true, {
+                channelId: message.channel_id,
+                messageId: message.id,
+                authorId: message.author?.id,
+                allowGameMentions: true
+            })}
         </div>
     );
 }
