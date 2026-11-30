@@ -6,214 +6,108 @@
 
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
-import { Heading as FormTitle } from "@components/Heading";
 import { TextInput, useEffect, useState } from "@webpack/common";
 
 import { requestChat } from "../api/chatRequest";
 import { translateBatchWithGemini } from "../api/gemini";
-import { CHAT_PROVIDERS, type ChatProvider } from "../api/providers";
+import { CHAT_PROVIDERS, type Provider, PROVIDER_NAMES, providerOf } from "../api/providers";
 import { settings } from "../settings";
 
-function GeminiApiKeyInput({ setValue }: { setValue: (val: string) => void }) {
-    const { geminiApiKey, geminiModel } = settings.use(["geminiApiKey", "geminiModel"]);
-    const [show, setShow] = useState(false);
-    const [validating, setValidating] = useState(false);
-    const [status, setStatus] = useState<"idle"|"success"|"error">("idle");
-    const [errorMsg, setErrorMsg] = useState("");
+const PROVIDERS: Provider[] = ["gemini", "deepseek", "openai"];
+const DEFAULT_MODELS: Record<Provider, string> = {
+    gemini: "gemini-3.5-flash-lite",
+    deepseek: CHAT_PROVIDERS.deepseek.model,
+    openai: CHAT_PROVIDERS.openai.model
+};
 
-    useEffect(() => setStatus("idle"), [geminiModel]);
+type Status = { state: "idle" | "testing" | "ok" | "error"; message?: string; };
 
-    const handleValidate = async () => {
-        if (!geminiApiKey) return;
-        setValidating(true);
-        setStatus("idle");
-        try {
-            await translateBatchWithGemini("0", [{ id: "0", text: "hello" }], "ko", geminiApiKey, "", geminiModel);
-            setStatus("success");
-            setErrorMsg("");
-        } catch (e) {
-            setStatus("error");
-            setErrorMsg((e as Error)?.message || "Invalid API Key");
-        }
-        setValidating(false);
-    };
-
-    return (
-        <section style={{ marginBottom: "20px" }}>
-            <FormTitle>Gemini API Key</FormTitle>
-        <div style={{ marginTop: "8px" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-                <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                    <TextInput
-                        type={show ? "text" : "password"}
-                        value={geminiApiKey}
-                        onChange={(val: string) => {
-                            settings.store.geminiApiKey = val;
-                            setValue(val);
-                            setStatus("idle");
-                        }}
-                        placeholder="Enter API Key..."
-                    />
-                </div>
-                <Button
-                    size="small"
-                    variant="secondary"
-                    onClick={() => setShow(!show)}
-                    style={{ height: "40px", minWidth: "80px", padding: "0 16px" }}
-                >
-                    {show ? "Hide" : "Show"}
-                </Button>
-                <Button
-                    size="small"
-                    variant={status === "success" ? "positive" : status === "error" ? "dangerPrimary" : "primary"}
-                    onClick={handleValidate}
-                    disabled={validating || !geminiApiKey}
-                    style={{ height: "40px", minWidth: "80px", padding: "0 16px" }}
-                >
-                    {validating ? "Testing..." : (status === "success" ? "Valid!" : (status === "error" ? "Failed" : "Test Key"))}
-                </Button>
-            </div>
-            {status === "error" && (
-                <div style={{ marginTop: "8px", color: "var(--text-danger)" }}>
-                    {errorMsg}
-                </div>
-            )}
-            {status === "success" && (
-                <div style={{ marginTop: "8px", color: "var(--text-positive)" }}>
-                    Key verified.
-                </div>
-            )}
-
-
-        </div>
-        </section>
-    );
+async function testKey(provider: Provider, apiKey: string, model: string, baseUrl: string) {
+    if (provider === "gemini") {
+        await translateBatchWithGemini("0", [{ id: "0", text: "hello" }], "ko", apiKey, "", model);
+        return;
+    }
+    await requestChat(provider, { model, messages: [{ role: "user", content: "hello" }] },
+        apiKey, model, baseUrl || CHAT_PROVIDERS[provider].endpoint);
 }
 
-function ChatApiKeyInput({ provider }: { provider: ChatProvider; }) {
-    const keys = { apiKey: `${provider}ApiKey`, baseUrl: `${provider}BaseUrl`, model: `${provider}Model` } as const;
-    const values = settings.use([keys.apiKey, keys.baseUrl, keys.model]);
-    const apiKey: string = values[keys.apiKey];
-    const baseUrl: string = values[keys.baseUrl];
-    const model: string = values[keys.model];
-    const defaults = CHAT_PROVIDERS[provider];
+function ProviderSettings({ provider }: { provider: Provider; }) {
+    const keys = { apiKey: `${provider}ApiKey`, model: `${provider}Model`, baseUrl: `${provider}BaseUrl` } as const;
+    const store = settings.use(["geminiApiKey", "geminiModel", "deepseekApiKey", "deepseekModel", "deepseekBaseUrl", "openaiApiKey", "openaiModel", "openaiBaseUrl"]);
+    const values: Record<string, string | undefined> = store;
+    const apiKey = values[keys.apiKey] ?? "";
+    const model = values[keys.model] ?? "";
+    const baseUrl = values[keys.baseUrl] ?? "";
     const [show, setShow] = useState(false);
-    const [validating, setValidating] = useState(false);
-    const [status, setStatus] = useState<"idle"|"success"|"error">("idle");
-    const [errorMsg, setErrorMsg] = useState("");
+    const [status, setStatus] = useState<Status>({ state: "idle" });
 
-    useEffect(() => setStatus("idle"), [model]);
+    useEffect(() => setStatus({ state: "idle" }), [provider, apiKey, model, baseUrl]);
 
-    const handleValidate = async () => {
-        if (!apiKey) return;
-        setValidating(true);
-        setStatus("idle");
+    const set = (key: string, value: string) => { (settings.store as Record<string, unknown>)[key] = value; };
+    const runTest = async () => {
+        setStatus({ state: "testing" });
         try {
-            const modelName = model || defaults.model;
-            await requestChat(provider, {
-                model: modelName,
-                messages: [{ role: "user", content: "hello" }]
-            }, apiKey, modelName, baseUrl || defaults.endpoint);
-            setStatus("success");
-            setErrorMsg("");
+            await testKey(provider, apiKey.trim(), model || DEFAULT_MODELS[provider], baseUrl);
+            setStatus({ state: "ok" });
         } catch (e) {
-            setStatus("error");
-            setErrorMsg((e as Error)?.message || "Invalid API Key");
+            setStatus({ state: "error", message: (e as Error)?.message || "Invalid API key" });
         }
-        setValidating(false);
     };
 
     return (
-        <section style={{ marginBottom: "20px" }}>
-            <FormTitle>{defaults.name} API Key</FormTitle>
-        <div style={{ marginTop: "8px" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-                <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                    <TextInput
-                        type={show ? "text" : "password"}
-                        value={apiKey}
-                        onChange={(val: string) => {
-                            settings.store[keys.apiKey] = val;
-                            setStatus("idle");
-                        }}
-                        placeholder="Enter API Key..."
-                    />
+        <div className="bat-provider">
+            <label className="bat-provider-label">API key</label>
+            <div className="bat-provider-row">
+                <div className="bat-provider-grow">
+                    <TextInput type={show ? "text" : "password"} value={apiKey} placeholder="Enter API key..."
+                        onChange={(value: string) => set(keys.apiKey, value)} />
                 </div>
-                <Button
-                    size="small"
-                    variant="secondary"
-                    onClick={() => setShow(!show)}
-                    style={{ height: "40px", minWidth: "80px", padding: "0 16px" }}
-                >
-                    {show ? "Hide" : "Show"}
-                </Button>
-                <Button
-                    size="small"
-                    variant={status === "success" ? "positive" : status === "error" ? "dangerPrimary" : "primary"}
-                    onClick={handleValidate}
-                    disabled={validating || !apiKey}
-                    style={{ height: "40px", minWidth: "80px", padding: "0 16px" }}
-                >
-                    {validating ? "Testing..." : (status === "success" ? "Valid!" : (status === "error" ? "Failed" : "Test Key"))}
+                <Button size="small" variant="secondary" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</Button>
+                <Button size="small"
+                    variant={status.state === "ok" ? "positive" : status.state === "error" ? "dangerPrimary" : "primary"}
+                    disabled={!apiKey || status.state === "testing"} onClick={runTest}>
+                    {status.state === "testing" ? "Testing..." : status.state === "ok" ? "Valid" : status.state === "error" ? "Failed" : "Test"}
                 </Button>
             </div>
-            {status === "error" && (
-                <div style={{ marginTop: "8px", color: "var(--text-danger)" }}>
-                    {errorMsg}
-                </div>
-            )}
-            {status === "success" && (
-                <div style={{ marginTop: "8px", color: "var(--text-positive)" }}>
-                    Key verified.
-                </div>
-            )}
+            {status.state === "error" && <div className="bat-provider-error">{status.message}</div>}
 
-            <div style={{ marginTop: "16px", marginBottom: "4px", fontSize: "12px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
-                Base URL
-            </div>
-            <TextInput
-                type="text"
-                value={baseUrl}
-                onChange={(val: string) => {
-                    settings.store[keys.baseUrl] = val;
-                    setStatus("idle");
-                }}
-                placeholder={defaults.endpoint}
-            />
+            <label className="bat-provider-label">Model</label>
+            <TextInput value={model} placeholder={DEFAULT_MODELS[provider]} onChange={(value: string) => set(keys.model, value)} />
 
+            {provider !== "gemini" && (
+                <details className="bat-provider-advanced" open={!!baseUrl && baseUrl !== CHAT_PROVIDERS[provider].endpoint}>
+                    <summary>Advanced</summary>
+                    <label className="bat-provider-label">Base URL (any OpenAI-compatible API)</label>
+                    <TextInput value={baseUrl} placeholder={CHAT_PROVIDERS[provider].endpoint} onChange={(value: string) => set(keys.baseUrl, value)} />
+                </details>
+            )}
         </div>
-        </section>
     );
 }
 
 export const ApiKeysManager = ErrorBoundary.wrap(function ApiKeysManager() {
+    const { translationEngine, geminiApiKey, deepseekApiKey, openaiApiKey } =
+        settings.use(["translationEngine", "geminiApiKey", "deepseekApiKey", "openaiApiKey"]);
+    const hasKey: Record<Provider, boolean> = { gemini: !!geminiApiKey, deepseek: !!deepseekApiKey, openai: !!openaiApiKey };
     const [expanded, setExpanded] = useState(false);
-    const { geminiModel, deepseekModel, openaiModel } = settings.use(["geminiModel", "deepseekModel", "openaiModel"]);
-    const engines = [
-        { name: "Gemini", model: geminiModel, setModel: (value: string) => { settings.store.geminiModel = value; }, input: <GeminiApiKeyInput setValue={() => {}} /> },
-        { name: "DeepSeek", model: deepseekModel, setModel: (value: string) => { settings.store.deepseekModel = value; }, input: <ChatApiKeyInput provider="deepseek" /> },
-        { name: "OpenAI", model: openaiModel, setModel: (value: string) => { settings.store.openaiModel = value; }, input: <ChatApiKeyInput provider="openai" /> },
-    ];
+    const [selected, setSelected] = useState<Provider>(providerOf(translationEngine) ?? "gemini");
 
     return (
         <section className="bat-settings-section" aria-label="API keys">
-            <Button size="small" variant="secondary"
-                aria-expanded={expanded} aria-controls="bat-api-keys"
+            <Button size="small" variant="secondary" aria-expanded={expanded} aria-controls="bat-api-keys"
                 onClick={() => setExpanded(value => !value)}>
                 {expanded ? "▾ API keys" : "▸ API keys"}
             </Button>
             <div id="bat-api-keys" hidden={!expanded}>
-                {engines.map(({ name, model, setModel, input }) => (
-                    <section key={name} style={{ padding: "16px 0", borderBottom: "1px solid var(--border-subtle)" }}>
-                        {input}
-                        {setModel && (
-                            <div>
-                                <FormTitle>Model</FormTitle>
-                                <TextInput value={model} onChange={setModel} placeholder="Model ID" />
-                            </div>
-                        )}
-                    </section>
-                ))}
+                <div className="bat-provider-tabs" role="tablist">
+                    {PROVIDERS.map(provider => (
+                        <Button key={provider} size="small" role="tab" aria-selected={selected === provider}
+                            variant={selected === provider ? "primary" : "secondary"} onClick={() => setSelected(provider)}>
+                            {PROVIDER_NAMES[provider]}{hasKey[provider] ? " ✓" : ""}
+                        </Button>
+                    ))}
+                </div>
+                <ProviderSettings provider={selected} />
             </div>
         </section>
     );
