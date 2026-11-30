@@ -6,7 +6,8 @@
 }
 
 .bat-separator {
-    border-top: 1px dashed rgba(255, 255, 255, 0.15);
+    border-top: 1px dashed var(--text-default, currentcolor);
+    opacity: 0.2;
     height: 1px;
     margin-bottom: 4px;
 }
@@ -31,10 +32,6 @@
 @keyframes bat-bounce {
     0%, 80%, 100% { transform: scale(0); }
     40% { transform: scale(1); }
-}
-
-body.bat-translating-active * {
-    cursor: progress !important;
 }
 
 .bat-loading-wrapper {
@@ -69,12 +66,12 @@ body.bat-translating-active * {
 }
 .bat-translation-retry:hover,
 .bat-translation-retry:focus-visible {
-    color: var(--text-normal);
+    color: var(--text-default);
     text-decoration: underline;
 }
 
-.bat-channel-group { margin: 12px 0; color: var(--text-normal); }
+.bat-channel-group { margin: 12px 0; color: var(--text-default); }
 .bat-channel-group > summary { font-weight: 600; padding: 10px 0; cursor: pointer; }
-.bat-channel-entry { margin-left: 12px; border-bottom: 1px solid var(--background-modifier-accent); }
+.bat-channel-entry { margin-left: 12px; border-bottom: 1px solid var(--border-subtle); }
 .bat-channel-entry > summary { padding: 10px 4px; cursor: pointer; overflow-wrap: anywhere; }
 .bat-channel-detail { display: flex; flex-direction: column; gap: 10px; padding: 8px 4px 16px; }

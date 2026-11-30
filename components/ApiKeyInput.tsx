@@ -213,7 +213,7 @@ export const ApiKeysManager = ErrorBoundary.wrap(function ApiKeysManager() {
             </Button>
             <div id="bat-api-keys" hidden={!expanded}>
                 {engines.map(({ name, model, setModel, Input }) => (
-                    <section key={name} style={{ padding: "16px 0", borderBottom: "1px solid var(--background-modifier-accent)" }}>
+                    <section key={name} style={{ padding: "16px 0", borderBottom: "1px solid var(--border-subtle)" }}>
                         <Input setValue={() => {}} />
                         {setModel && (
                             <div>
