@@ -104,7 +104,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
             if (isAlreadyInLanguage(original, targetLang, true)) return;
             if (!shouldTranslate(original, targetLang)) return;
         }
-        const result = await safeTranslate(original, "auto", targetLang, engine,
+        const result = await safeTranslate(original, targetLang, engine,
             { gemini: geminiApiKey, deepseek: deepseekApiKey },
             channelId, undefined, config?.outgoingCustomPrompt?.trim() || "", true);
         if (!isActive() || token.signal.aborted) return { cancel: true };

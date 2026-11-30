@@ -16,7 +16,6 @@ interface UseTranslationExecutionProps {
     content: string;
     cacheKey: string;
     currentEngine: string;
-    sourceLang: string;
     resolvedTarget: string;
     shouldTranslateContent: boolean;
     allowed: boolean;
@@ -36,7 +35,6 @@ export function useTranslationExecution({
     content,
     cacheKey,
     currentEngine,
-    sourceLang,
     resolvedTarget,
     shouldTranslateContent,
     allowed,
@@ -102,7 +100,6 @@ export function useTranslationExecution({
             if (!promise) {
                 promise = safeTranslate(
                     content,
-                    sourceLang,
                     resolvedTarget,
                     currentEngine,
                     { gemini: geminiApiKey || "", deepseek: deepseekApiKey || "" },
@@ -150,7 +147,6 @@ export function useTranslationExecution({
         allowed,
         resolvedTarget,
         currentEngine,
-        sourceLang,
         geminiApiKey,
         deepseekApiKey,
         skipMessage,

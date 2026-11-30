@@ -10,6 +10,7 @@ import { addMessageAccessory, removeMessageAccessory } from "@api/MessageAccesso
 import { Divider } from "@components/Divider";
 import { Heading as FormTitle } from "@components/Heading";
 import definePlugin from "@utils/types";
+import type { ReactNode } from "react";
 
 import { handleOutgoingTranslation, resetOutgoingTranslations } from "./api/outgoing";
 import { resetTranslationQueues } from "./api/translate";
@@ -95,7 +96,7 @@ export default definePlugin({
         },
     ],
 
-    TrailingWrapper({ children }: any) {
+    TrailingWrapper({ children }: { children: ReactNode; }) {
         return (
             <>
                 <TranslateHeaderButton />

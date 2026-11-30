@@ -20,7 +20,6 @@ export async function translate(
     channelId: string,
     messageId: string,
     text: string,
-    _sourceLang: string,
     targetLang: string,
     engine: string,
     apiKeys: { gemini: string, deepseek: string },
@@ -28,7 +27,7 @@ export async function translate(
 ): Promise<string> {
     const parts = splitTranslationText(text);
     const groupId = parts.length > 1 ? crypto.randomUUID() : undefined;
-    const requests = parts.map(part => part.text.trim() ? translateChunk(channelId, messageId, part.text, _sourceLang,
+    const requests = parts.map(part => part.text.trim() ? translateChunk(channelId, messageId, part.text,
         targetLang, engine, apiKeys, customPrompt, groupId) : Promise.resolve(part.text));
     if (!messageId) aiWorkers.get(channelId)?.flushNow();
     const results = await Promise.all(requests);
@@ -40,7 +39,6 @@ async function translateChunk(
     channelId: string,
     messageId: string,
     text: string,
-    _sourceLang: string,
     targetLang: string,
     engine: string,
     apiKeys: { gemini: string, deepseek: string },
@@ -107,7 +105,6 @@ function restoreTokens(text: string, tokens: string[]): string {
 
 export async function safeTranslate(
     content: string,
-    sourceLang: string,
     targetLang: string,
     engine: string,
     apiKeys: { gemini: string, deepseek: string },
@@ -126,7 +123,6 @@ export async function safeTranslate(
         channelId || "",
         messageId || "",
         textToTranslate,
-        sourceLang,
         targetLang,
         engine,
         apiKeys,

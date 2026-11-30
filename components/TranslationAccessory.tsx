@@ -20,9 +20,6 @@ import { LoadingIndicator } from "./LoadingIndicator";
 
 const CodeContainerClasses = findCssClassesLazy("markup");
 
-// Incoming messages are always auto-detected; the channel language only applies to outgoing translation.
-const SOURCE_LANG = "auto";
-
 export const TranslationAccessory = ErrorBoundary.wrap(function TranslationAccessory({ message }: { message: Message }) {
     // Keep this check outside the hook-using component so hooks always run in the same order.
     return pluginStarted ? <TranslationAccessoryContent message={message} /> : null;
@@ -73,7 +70,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
 
     const cache = TranslationCache.getInstance();
     const displayed = cache.getDisplayed(message.channel_id, message.id, message.content, resolvedTarget);
-    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, message.id, activeEngine, SOURCE_LANG, resolvedTarget, message.content);
+    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, activeEngine, resolvedTarget, message.content);
     let cachedTranslated = displayed?.text ?? cache.peek(cacheKey);
 
     // Outgoing cache fast-path: instantly display own sent translations
@@ -91,7 +88,6 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         content: message.content,
         cacheKey,
         currentEngine: activeEngine,
-        sourceLang: SOURCE_LANG,
         resolvedTarget,
         shouldTranslateContent,
         allowed,

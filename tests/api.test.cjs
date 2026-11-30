@@ -1,0 +1,207 @@
+/*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+"use strict";
+
+const { assert, test, ts, tick, deferred, environment, task } = require("./harness.cjs");
+
+test("API errors distinguish credentials, permissions, balance, quota, service and malformed responses", () => {
+    const { describeApiError, httpError } = environment().load("api/errors.ts");
+    assert.match(describeApiError(403, null, "Permission denied"), /Access denied/);
+    assert.match(describeApiError(400, "API_KEY_INVALID", "Bad key"), /Invalid API key/);
+    assert.match(describeApiError(402, null, ""), /balance/);
+    assert.match(describeApiError(404, null, ""), /Model or API endpoint/);
+    assert.match(describeApiError(429, null, ""), /rate limit/);
+    assert.match(describeApiError(456, null, ""), /quota/);
+    assert.match(describeApiError(503, null, ""), /server/);
+    assert.match(describeApiError(-1, null, "fetch failed"), /Network/);
+    assert.match(describeApiError(null, null, "missing content"), /no translation/);
+    assert.match(describeApiError(null, null, "Failed to parse JSON"), /Invalid API response/);
+    assert.match(describeApiError(null, null, "Translation timed out (60s)"), /timed out/);
+    const error = httpError(403, '{"error":{"message":"Forbidden"}}');
+    assert.equal(error.status, 403); assert.match(error.message, /Access denied/);
+});
+
+test("native cancellation aborts HTTP and is scoped to the requesting renderer", async () => {
+    const e = environment(); const native = e.load("native.ts"); const previous = global.fetch; let signal;
+    global.fetch = (_, options) => new Promise((resolve, reject) => {
+        signal = options.signal; signal.addEventListener("abort", () => reject(Error("aborted")), { once: true });
+    });
+    try {
+        const request = native.batGeminiFetch({ sender: { id: 1 } }, "https://example.test", "key", "{}", "request");
+        await native.batCancelRequest({ sender: { id: 2 } }, "request"); assert.equal(signal.aborted, false);
+        await native.batCancelRequest({ sender: { id: 1 } }, "request"); assert.equal(signal.aborted, true);
+        assert.equal((await request).ok, false);
+    } finally { global.fetch = previous; }
+});
+
+test("AI APIs reject missing, duplicate, unknown and malformed translation entries", async () => {
+    const messages = [{ id: "a", text: "hello" }, { id: "b", text: "world" }];
+    const valid = [{ id: "b", text: "two" }, { id: "a", text: "one" }];
+    const invalid = [null, [], [{ id: "a", text: "one" }],
+        [{ id: "a", text: "one" }, { id: "a", text: "again" }],
+        [{ id: "a", text: "one" }, { id: "c", text: "unknown" }],
+        [{ id: "a", text: "one" }, { id: "b", text: 123 }],
+        [{ id: "a", text: "one" }, { id: "b", text: " " }]];
+    for (const engine of ["gemini", "deepseek"]) {
+        const e = environment(); delete e.mocks["api/" + engine + ".ts"];
+        let response;
+        if (engine === "gemini") e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(response) }] } }] }) });
+        else e.native.batDeepSeekFetch = async () => ({ ok: true, data: JSON.stringify({ choices: [{ message: { content: JSON.stringify(response) } }] }) });
+        const api = e.load("api/" + engine + ".ts");
+        const call = () => engine === "gemini"
+            ? api.translateBatchWithGemini("123", messages, "ko", "key", "", "model")
+            : api.translateBatchWithDeepSeek("123", messages, "ko", "key", "", "model");
+        response = valid; assert.deepEqual(await call(), [{ id: "a", text: "one" }, { id: "b", text: "two" }]);
+        for (response of invalid) await assert.rejects(call(), /response|parse|translation/i);
+        if (engine === "deepseek") {
+            response = { b: "two", a: "one" }; assert.equal((await call())[0].text, "one");
+            response = { a: "one" }; await assert.rejects(call(), /missing translations/);
+        }
+    }
+});
+
+test("Gemini errors and quota failures do not cancel an active DeepSeek batch", async () => {
+    for (const quota of [false, true]) {
+        const e = environment(), deepseek = deferred(); let signal;
+            e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Object.assign(Error("Gemini failed"), quota ? { status: 429, dailyQuota: true } : {}); };
+        e.mocks["api/deepseek.ts"].translateBatchWithDeepSeek = (...args) => { signal = args[6]; return deepseek.promise; };
+        const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
+        const a = task("a"), b = task("b"); b.engine = "deepseek";
+        worker.enqueue(a); worker.enqueue(b); worker.flushNow();
+        assert.equal(await a.result, ""); await tick(); assert.equal(signal.aborted, false); assert.equal(worker.registry.has("b"), true);
+        deepseek.resolve([{ id: "b", text: "DeepSeek succeeded" }]);
+        assert.equal(await b.result, "DeepSeek succeeded"); await tick(); assert.equal(worker.registry.size, 0);
+    }
+});
+
+test("backoff honors Retry-After, isolates credentials and models, and probes recovery only once", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { withRequestBackoff } = environment().load("api/backoff.ts");
+    const scope = { engine: "deepseek", apiKey: "key", model: "model", endpoint: "https://example.test" };
+    let calls = 0;
+    const limited = () => withRequestBackoff(scope, async () => { calls++; throw Object.assign(Error("rate limited"), { status: 429, retryAfterMs: 30000 }); });
+    await assert.rejects(limited(), /rate limited/); await assert.rejects(limited(), /30s/); assert.equal(calls, 1);
+    assert.equal(await withRequestBackoff({ ...scope, model: "other" }, async () => "other model"), "other model");
+    assert.equal(await withRequestBackoff({ ...scope, apiKey: "other" }, async () => "other key"), "other key");
+    t.mock.timers.tick(30000); const recovering = deferred();
+    const probe = withRequestBackoff(scope, () => { calls++; return recovering.promise; });
+    await assert.rejects(withRequestBackoff(scope, async () => { calls++; }), /recovery check/);
+    recovering.resolve("recovered"); assert.equal(await probe, "recovered");
+    assert.equal(await withRequestBackoff(scope, async () => "normal"), "normal"); assert.equal(calls, 2);
+});
+
+test("temporary failures increase the pause; cancellation does not block healthy requests", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { withRequestBackoff } = environment().load("api/backoff.ts");
+    const scope = { engine: "gemini", apiKey: "key", model: "model", endpoint: "url" };
+    const failure = () => withRequestBackoff(scope, async () => { throw Object.assign(Error("server unavailable"), { status: 503 }); });
+    await assert.rejects(failure(), /server/); await assert.rejects(failure(), /2s/);
+    t.mock.timers.tick(2000); await assert.rejects(failure(), /server/); await assert.rejects(failure(), /4s/);
+    t.mock.timers.tick(4000); await assert.rejects(withRequestBackoff(scope, async () => { throw Object.assign(Error("cancelled"), { name: "AbortError" }); }), /cancelled/);
+    assert.equal(await withRequestBackoff(scope, async () => "recovered"), "recovered");
+});
+
+test("repeated DeepSeek 429 failures issue only one network request across channels", async () => {
+    const e = environment(); delete e.mocks["api/deepseek.ts"]; let calls = 0;
+    e.native.batDeepSeekFetch = async () => { calls++; return { ok: false, status: 429, retryAfter: "60", data: '{"error":{"message":"rate limit"}}' }; };
+    const { safeTranslate } = e.load("api/translate.ts");
+    for (const channel of ["1", "2", "3"]) await assert.rejects(safeTranslate("hello", "ko", "deepseek", { gemini: "", deepseek: "key" }, channel, ""), /rate limit/i);
+    assert.equal(calls, 1);
+});
+
+test("HTTP Retry-After values survive IPC and support seconds and dates", async () => {
+    const e = environment(), previous = global.fetch;
+    global.fetch = async () => ({ ok: false, status: 429, text: async () => "rate limited", headers: { get: () => "120" } });
+    try {
+        const response = await e.load("native.ts").batDeepSeekFetch({ sender: { id: 1 } }, "https://example.test", "key", "{}", "id");
+        assert.equal(response.retryAfter, "120");
+        const { parseRetryAfter } = e.load("api/errors.ts");
+        assert.equal(parseRetryAfter(response.retryAfter), 120000); assert.equal(parseRetryAfter("garbage"), 0);
+        const future = new Date(Date.now() + 60000).toUTCString(); assert.ok(parseRetryAfter(future) >= 58000);
+    } finally { global.fetch = previous; }
+});
+
+test("Gemini preserves valid JSON field order, escapes and wrapped responses", async () => {
+    const expected = [{ id: "a", text: 'Quotes "hello", slash \u005c, newline\n tab\t and JSON {"id":"data"}' }, { id: "b", text: "second" }];
+    for (const reversed of [false, true]) {
+        for (const wrapped of [false, true]) {
+            const e = environment(); delete e.mocks["api/gemini.ts"];
+            const response = expected.map(row => reversed ? { text: row.text, id: row.id } : row);
+            const json = JSON.stringify(response), text = wrapped ? "Here is the result:\n" + json + "\nDone." : json;
+            e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
+            const actual = await e.load("api/gemini.ts").translateBatchWithGemini("123", [{ id: "a", text: "one" }, { id: "b", text: "two" }], "ko", "key", "", "model");
+            assert.deepEqual(actual, expected);
+        }
+    }
+});
+
+test("Gemini still repairs literal newlines and unescaped quotes in malformed JSON", async () => {
+    const e = environment(); delete e.mocks["api/gemini.ts"];
+    const text = '[{"id":"a","text":"line one\nHe said "hello"."}]';
+    e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
+    assert.deepEqual(await e.load("api/gemini.ts").translateBatchWithGemini("123", [{ id: "a", text: "original" }], "ko", "key", "", "model"),
+        [{ id: "a", text: 'line one\nHe said "hello".' }]);
+});
+
+test("toast deduplication stays bounded while retaining recent repeats", () => {
+ const e=environment(), shown=[]; delete e.mocks['api/notify.ts']; e.mocks['utils/toast.ts']={showTranslationToast:text=>shown.push(text)};
+ const {showApiToast}=e.load('api/notify.ts');
+ for(let i=0;i<101;i++)showApiToast('gemini','error '+i);
+ showApiToast('gemini','error 100'); assert.equal(shown.length,101);
+ showApiToast('gemini','error 0'); assert.equal(shown.length,102);
+});
+
+test("Gemini daily quota pauses only that key and model until Pacific midnight and survives a restart", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 29, 12) });
+    const e = environment({ geminiQuotaLocks: { "raw-legacy-api-key": { rpmUntil: Date.now() + 1000 } } });
+    const { withRequestBackoff, getNextPacificMidnight } = e.load("api/backoff.ts");
+    const scope = { engine: "gemini", apiKey: "key", model: "model", endpoint: "url" };
+    let calls = 0;
+    const exhausted = () => withRequestBackoff(scope, async () => { calls++; throw Object.assign(Error("Daily quota reached."), { status: 429, dailyQuota: true }); });
+    await assert.rejects(exhausted(), /Daily quota/); await assert.rejects(exhausted(), /Resets/); assert.equal(calls, 1);
+    assert.equal(await withRequestBackoff({ ...scope, model: "other" }, async () => "other model"), "other model");
+    const locks = Object.entries(e.store.geminiQuotaLocks);
+    assert.equal(locks.length, 1); assert.match(locks[0][0], /^[0-9a-f]{16}$/); assert.equal(locks[0][1].rpdUntil, getNextPacificMidnight());
+    assert.ok(!JSON.stringify(e.store.geminiQuotaLocks).includes("key"));
+    const restarted = environment({ geminiQuotaLocks: e.store.geminiQuotaLocks });
+    await assert.rejects(restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => { calls++; }), /Daily quota/); assert.equal(calls, 1);
+    t.mock.timers.tick(getNextPacificMidnight() - Date.now());
+    assert.equal(await restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => "reset"), "reset");
+});
+
+test("Gemini 429 details become a daily quota flag or a retry delay", async () => {
+    const e = environment(); delete e.mocks["api/gemini.ts"];
+    const responses = {
+        daily: { error: { message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } },
+        minute: { error: { message: "Quota exceeded", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "37s" }] } }
+    };
+    let kind;
+    e.native.batGeminiFetch = async () => ({ ok: false, status: 429, retryAfter: null, data: JSON.stringify(responses[kind]) });
+    const { fetchGeminiAPI } = e.load("api/gemini.ts");
+    kind = "daily"; const daily = await fetchGeminiAPI({}, "model-a", "key").catch(error => error);
+    assert.equal(daily.dailyQuota, true); assert.match(daily.message, /Daily quota/);
+    kind = "minute"; const minute = await fetchGeminiAPI({}, "model-b", "key").catch(error => error);
+    assert.equal(minute.dailyQuota, undefined); assert.equal(minute.retryAfterMs, 37000);
+});
+
+test("paused-request toasts appear once per pause instead of once per failed batch", () => {
+    const e = environment(), shown = []; delete e.mocks["api/notify.ts"]; e.mocks["utils/toast.ts"] = { showTranslationToast: text => shown.push(text) };
+    const { reportTranslationError } = e.load("api/notify.ts");
+    for (let seconds = 30; seconds > 20; seconds--) {
+        reportTranslationError("gemini", Object.assign(Error(`API rate limit exceeded Try again in ${seconds}s.`), { backoffUntil: Date.now() + seconds * 1000, backoffReason: "API rate limit exceeded" }));
+    }
+    assert.deepEqual(shown, ["Gemini: API rate limit exceeded Try again in 30s."]);
+});
+
+test("Gemini API keys are sent in a header, never in the URL", async () => {
+    const e = environment(), previous = global.fetch; let url, headers;
+    global.fetch = async (target, options) => { url = target; headers = options.headers; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
+    try {
+        await e.load("native.ts").batGeminiFetch({ sender: { id: 1 } }, "https://example.test/model:generateContent", "secret", "{}", "id");
+        assert.equal(url, "https://example.test/model:generateContent"); assert.equal(headers["x-goog-api-key"], "secret");
+    } finally { global.fetch = previous; }
+});

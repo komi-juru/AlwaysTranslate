@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+/** Cache format version. Bumping it (and the key prefix) discards caches written by older versions. */
+export const CACHE_VERSION = 5;
+export const CACHE_KEY_PREFIX = `v${CACHE_VERSION}:`;
+
 export const CACHE_BYTE_BUDGET = 8 * 1024 * 1024;
 export const CACHE_ENTRY_BYTE_LIMIT = 256 * 1024;
 export const CACHE_PATCH_BYTE_LIMIT = 256 * 1024;
@@ -12,7 +16,7 @@ export const DISPLAY_CACHE_BYTE_BUDGET = 1024 * 1024;
 export const OUTGOING_CACHE_BYTE_BUDGET = 1024 * 1024;
 
 export interface CachePatch {
-    version: 4;
+    version: typeof CACHE_VERSION;
     clear: boolean;
     entries: [string, string | null][];
     persist: boolean;

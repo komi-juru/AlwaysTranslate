@@ -44,7 +44,7 @@ export async function translateBatchWithDeepSeek(
             { role: "user", content: userPrompt }
         ];
 
-    const payload: any = {
+    const payload: Record<string, unknown> = {
         model: actualModelName,
         messages: chatMessages,
         stream: false,
@@ -84,9 +84,9 @@ export async function translateBatchWithDeepSeek(
         const parsed = JSON.parse(cleanJson);
 
         return validateBatchTranslations(parsed, messages, true);
-    } catch (e: any) {
+    } catch (e) {
         Logger.error("DeepSeek", "Failed to parse JSON response", e);
-        throw new Error("Failed to parse DeepSeek JSON response: " + e.message);
+        throw new Error("Failed to parse DeepSeek JSON response: " + (e as Error)?.message);
     }
 }
 

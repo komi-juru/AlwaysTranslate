@@ -10,7 +10,7 @@ import path from "path";
 
 import { TRANSLATION_TIMEOUT_MS } from "./api/errors";
 import { CACHE_PERSISTENT_MAX_SIZE } from "./constants";
-import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_PATCH_ENTRY_LIMIT, cacheEntryBytes, type CachePatch } from "./utils/cachePolicy";
+import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_PATCH_ENTRY_LIMIT, CACHE_VERSION, cacheEntryBytes, type CachePatch } from "./utils/cachePolicy";
 
 const requests = new Map<string, AbortController>();
 
@@ -85,9 +85,9 @@ function loadCacheState() {
         const entries = new Map<string, { value: string; bytes: number }>();
         try {
             const parsed = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "AlwaysTranslateCache.json"), "utf-8"));
-            if (parsed?.version === 4 && parsed.entries && typeof parsed.entries === "object") {
+            if (parsed?.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
                 for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith("v4:") || typeof value !== "string") continue;
+                    if (!key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
                     const bytes = cacheEntryBytes(key, value);
                     if (bytes <= CACHE_ENTRY_BYTE_LIMIT) entries.set(key, { value, bytes });
                 }
@@ -99,7 +99,7 @@ function loadCacheState() {
 }
 
 function cacheSnapshot(entries: Map<string, { value: string; bytes: number }>) {
-    return JSON.stringify({ version: 4, entries: Object.fromEntries(Array.from(entries, ([key, entry]) => [key, entry.value])) });
+    return JSON.stringify({ version: CACHE_VERSION, entries: Object.fromEntries(Array.from(entries, ([key, entry]) => [key, entry.value])) });
 }
 
 export async function batCacheLoad(_: IpcMainInvokeEvent): Promise<string> {
@@ -109,8 +109,8 @@ export async function batCacheLoad(_: IpcMainInvokeEvent): Promise<string> {
 
 export function batCacheSave(_: IpcMainInvokeEvent, patch: CachePatch): Promise<boolean> {
     const operation = cacheWrite.then(async () => {
-        if (patch?.version !== 4 || !Array.isArray(patch.entries) || patch.entries.length > CACHE_PATCH_ENTRY_LIMIT ||
-            !patch.entries.every(([key, value]) => typeof key === "string" && key.startsWith("v4:") &&
+        if (patch?.version !== CACHE_VERSION || !Array.isArray(patch.entries) || patch.entries.length > CACHE_PATCH_ENTRY_LIMIT ||
+            !patch.entries.every(([key, value]) => typeof key === "string" && key.startsWith(CACHE_KEY_PREFIX) &&
                 (value === null || (typeof value === "string" && cacheEntryBytes(key, value) <= CACHE_ENTRY_BYTE_LIMIT)))) {
             throw new Error("Invalid cache patch");
         }

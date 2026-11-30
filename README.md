@@ -76,8 +76,8 @@ Translations are cached locally in `AlwaysTranslateCache.json` in Discord's user
 From the Vencord repository root, after installing dependencies:
 
 ```bash
-pnpm testTsc
+pnpm test:ts
 pnpm build
-pnpm exec eslint src/userplugins/alwaysTranslate
-node --test src/userplugins/alwaysTranslate/tests/regression.cjs
+pnpm exec eslint src/userplugins/AlwaysTranslate
+node --test "src/userplugins/AlwaysTranslate/tests/*.test.cjs"
 ```

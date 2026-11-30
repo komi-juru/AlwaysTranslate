@@ -87,7 +87,7 @@ export function ChannelManager() {
                     seen.add(ch.id);
                     let dmName = ch.name;
                     // ch.recipients holds user IDs, ch.rawRecipients might hold user objects
-                    const recipients = ch.recipients || (ch.rawRecipients ? ch.rawRecipients.map((r: any) => r.id) : []);
+                    const recipients = ch.recipients || (ch.rawRecipients ? ch.rawRecipients.map((r: { id: string; }) => r.id) : []);
 
                     if (!dmName && recipients && recipients.length > 0) {
                         try {
@@ -139,7 +139,7 @@ export function ChannelManager() {
         try {
             const ch = ChannelStore.getChannel?.(id);
             if (ch?.name) return ch.guild_id ? `#${ch.name}` : ch.name;
-            const recipients = ch?.recipients || (ch?.rawRecipients ? ch.rawRecipients.map((r: any) => r.id) : null);
+            const recipients = ch?.recipients || (ch?.rawRecipients ? ch.rawRecipients.map((r: { id: string; }) => r.id) : null);
             if (recipients && recipients.length > 0) {
                 const users = recipients.map((uid: string) => UserStore.getUser?.(uid)).filter(Boolean);
                 if (users.length > 0) return users.map((u: { globalName?: string; username?: string }) => u.globalName || u.username).join(", ");

@@ -5,7 +5,7 @@
  */
 
 import { settings } from "../settings";
-import { sha256Prefix128 } from "../utils/hash";
+import { fingerprint as hashScope } from "../utils/hash";
 
 /**
  * The single place that decides when an API may be called again.
@@ -52,7 +52,7 @@ function persistDailyLock(fingerprint: string, until: number) {
     const locks: Record<string, { rpdUntil?: number }> = {};
     // Rewriting drops expired locks and entries from older versions that were keyed by the raw API key.
     for (const [key, value] of Object.entries(settings.store.geminiQuotaLocks ?? {})) {
-        if (/^[0-9a-f]{32}$/.test(key) && (value?.rpdUntil ?? 0) > now) locks[key] = { rpdUntil: value.rpdUntil };
+        if (/^[0-9a-f]{16}$/.test(key) && (value?.rpdUntil ?? 0) > now) locks[key] = { rpdUntil: value.rpdUntil };
     }
     locks[fingerprint] = { rpdUntil: until };
     settings.store.geminiQuotaLocks = locks;
@@ -101,7 +101,7 @@ function pausedError(state: BackoffState) {
 
 export async function withRequestBackoff<T>(scope: RequestScope, request: () => Promise<T>): Promise<T> {
     const key = JSON.stringify([scope.engine, scope.apiKey.trim(), scope.model, scope.endpoint]);
-    const fingerprint = sha256Prefix128(key);
+    const fingerprint = hashScope(key);
     const dailyUntil = persistedDailyLock(fingerprint);
     if (dailyUntil && !states.has(key)) {
         states.set(key, { until: dailyUntil, failures: 1, probing: false, reason: "Daily quota reached.", daily: true });

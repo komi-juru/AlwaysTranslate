@@ -30,9 +30,9 @@ function GeminiApiKeyInput({ setValue }: { setValue: (val: string) => void }) {
             await translateBatchWithGemini("0", [{ id: "0", text: "hello" }], "ko", geminiApiKey, "", geminiModel);
             setStatus("success");
             setErrorMsg("");
-        } catch (e: any) {
+        } catch (e) {
             setStatus("error");
-            setErrorMsg(e.message || "Invalid API Key");
+            setErrorMsg((e as Error)?.message || "Invalid API Key");
         }
         setValidating(false);
     };
@@ -125,9 +125,9 @@ function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) 
 
             setStatus("success");
             setErrorMsg("");
-        } catch (e: any) {
+        } catch (e) {
             setStatus("error");
-            setErrorMsg(e.message || "Invalid API Key");
+            setErrorMsg((e as Error)?.message || "Invalid API Key");
         }
         setValidating(false);
     };

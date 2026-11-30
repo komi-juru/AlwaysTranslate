@@ -7,7 +7,7 @@
 import { PluginNative } from "@utils/types";
 
 import { CACHE_MAX_SIZE, CACHE_PERSISTENT_MAX_SIZE, CACHE_SAVE_DEBOUNCE } from "../constants";
-import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_PATCH_BYTE_LIMIT, CACHE_PATCH_ENTRY_LIMIT, cacheEntryBytes, type CachePatch, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
+import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_PATCH_BYTE_LIMIT, CACHE_PATCH_ENTRY_LIMIT, CACHE_VERSION, cacheEntryBytes, type CachePatch, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
 import { getChannelCachePrefix } from "./hash";
 import { Logger } from "./logger";
 
@@ -46,9 +46,9 @@ export class TranslationCache {
         try {
             const data = await Native.batCacheLoad();
             const parsed = data ? JSON.parse(data) : null;
-            if (parsed?.version === 4 && parsed.entries && typeof parsed.entries === "object") {
+            if (parsed?.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
                 for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith("v4:") || typeof value !== "string") continue;
+                    if (!key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
                     this.nativeKeys.add(key);
                     const bytes = cacheEntryBytes(key, value);
                     if (bytes > CACHE_ENTRY_BYTE_LIMIT) { this.changes.set(key, null); continue; }
@@ -138,7 +138,7 @@ export class TranslationCache {
         this.savePromise = this.savePromise.then(async () => {
             while (this.clearPending || this.changes.size) {
                 const generation = this.globalGeneration;
-                const patch: CachePatch = { version: 4, clear: this.clearPending, entries: [], persist: false };
+                const patch: CachePatch = { version: CACHE_VERSION, clear: this.clearPending, entries: [], persist: false };
                 let bytes = 0;
                 for (const [key, value] of this.changes) {
                     const size = cacheEntryBytes(key, value ?? "");

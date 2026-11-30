@@ -29,6 +29,14 @@ const getApiUrl = (modelName?: string) => {
 };
 
 
+/** The request body sent to generateContent (contents, generation config, safety settings). */
+type GeminiPayload = Record<string, unknown>;
+
+interface GeminiResponse {
+    candidates?: { content?: { parts?: { text?: string; }[]; }; finishReason?: string; }[];
+    promptFeedback?: { blockReason?: string; };
+}
+
 /** Gemini reports per-day quota exhaustion and its own retry delay inside the 429 error details. */
 function geminiRateLimitError(raw: string, retryAfter: string | null) {
     const error = httpError(429, raw, retryAfter) as ReturnType<typeof httpError> & { dailyQuota?: boolean };
@@ -49,13 +57,13 @@ function geminiRateLimitError(raw: string, retryAfter: string | null) {
 }
 
 // --- Helper: Unified API Fetch & Error Handling ---
-export function fetchGeminiAPI(payload: any, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
+export function fetchGeminiAPI(payload: GeminiPayload, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
     apiKey = apiKey.trim();
     return withRequestBackoff({ engine: "gemini", apiKey, model: engine || settings.store.geminiModel, endpoint: getApiUrl(engine) },
         () => fetchGeminiResponse(payload, engine, apiKey, signal));
 }
 
-async function fetchGeminiResponse(payload: any, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
+async function fetchGeminiResponse(payload: GeminiPayload, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
     if (!apiKey) throw new Error("Gemini API Key is missing.");
 
     const apiUrl = getApiUrl(engine);
@@ -72,7 +80,7 @@ async function fetchGeminiResponse(payload: any, engine: string, apiKey: string,
         throw res.status === 429 ? geminiRateLimitError(String(res.data), res.retryAfter) : httpError(res.status, String(res.data), res.retryAfter);
     }
 
-    let data: any;
+    let data: GeminiResponse | null;
     try {
         data = JSON.parse(res.data);
     } catch (e) {
@@ -82,7 +90,7 @@ async function fetchGeminiResponse(payload: any, engine: string, apiKey: string,
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
         Logger.warn("Gemini", "Safety filter triggered or empty response", data);
-        const blocked = data?.promptFeedback?.blockReason || ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"].includes(data?.candidates?.[0]?.finishReason);
+        const blocked = data?.promptFeedback?.blockReason || ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"].includes(data?.candidates?.[0]?.finishReason ?? "");
         throw new Error(blocked ? "Response blocked by safety filters" : "Empty response from Gemini API");
     }
     return text.trim();
@@ -150,12 +158,12 @@ export async function translateBatchWithGemini(
             parsed = JSON.parse(jsonStr.trim());
         }
         return validateBatchTranslations(parsed, messagesToTranslate);
-    } catch (e: any) {
+    } catch (e) {
         Logger.error(
             "GeminiBatch",
             `JSON parse error for batch array. Matched text: ${jsonStr.slice(0, 120)} | Raw text: ${text.slice(0, 120)}`,
             e
         );
-        throw new Error(`Failed to parse Gemini API batch array: ${e.message}. Extracted: ${jsonStr.slice(0, 50)}...`);
+        throw new Error(`Failed to parse Gemini API batch array: ${(e as Error)?.message}. Extracted: ${jsonStr.slice(0, 50)}...`);
     }
 }
