@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { PluginNative } from "@utils/types";
+import * as DataStore from "@api/DataStore";
 
 import { CACHE_MAX_SIZE, CACHE_PERSISTENT_MAX_SIZE, CACHE_SAVE_DEBOUNCE } from "../constants";
-import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_PATCH_BYTE_LIMIT, CACHE_PATCH_ENTRY_LIMIT, CACHE_VERSION, cacheEntryBytes, type CachePatch, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
+import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_VERSION, cacheEntryBytes, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
 import { getChannelCachePrefix } from "./hash";
 import { Logger } from "./logger";
 
-const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
+/** Translations are persisted in Vencord's DataStore (IndexedDB), oldest entry first. */
+export const CACHE_STORE_KEY = "AlwaysTranslate_cache";
 type Entry = { value: string; bytes: number };
+interface StoredCache { version: number; entries: [string, string][]; }
 
 export class TranslationCache {
     private static instance: TranslationCache | null = null;
@@ -22,10 +24,7 @@ export class TranslationCache {
     private outgoingBytes = 0;
     private displayed = new Map<string, { cacheKey: string; source: string; bytes: number }>();
     private displayedBytes = 0;
-    private changes = new Map<string, string | null>();
-    private nativeKeys = new Set<string>();
-    private inFlightKeys = new Set<string>();
-    private clearPending = false;
+    private dirty = false;
     private initPromise: Promise<void> | null = null;
     private globalGeneration = 0;
     private pending = new Map<string, { source: string; promise: Promise<string | null> }>();
@@ -43,26 +42,39 @@ export class TranslationCache {
     }
 
     private async initialize() {
+        const generation = this.globalGeneration;
         try {
-            const data = await Native.batCacheLoad();
-            const parsed = data ? JSON.parse(data) : null;
-            if (parsed?.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
-                for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
-                    this.nativeKeys.add(key);
+            const stored = await DataStore.get<StoredCache>(CACHE_STORE_KEY);
+            if (generation !== this.globalGeneration) return;
+            if (stored?.version === CACHE_VERSION && Array.isArray(stored.entries)) {
+                // Entries written before loading finished are newer, so keep them in front of the saved ones.
+                const current = Array.from(this.persistentCache);
+                this.persistentCache.clear(); this.persistentBytes = 0;
+                for (const item of stored.entries) {
+                    if (!Array.isArray(item)) continue;
+                    const [key, value] = item;
+                    if (typeof key !== "string" || !key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
                     const bytes = cacheEntryBytes(key, value);
-                    if (bytes > CACHE_ENTRY_BYTE_LIMIT) { this.changes.set(key, null); continue; }
-                    this.persistentCache.set(key, { value, bytes });
-                    this.persistentBytes += bytes;
-                    this.trim();
+                    if (bytes > CACHE_ENTRY_BYTE_LIMIT) continue;
+                    this.persistentCache.set(key, { value, bytes }); this.persistentBytes += bytes;
                 }
+                for (const [key, entry] of current) {
+                    this.persistentBytes -= this.persistentCache.get(key)?.bytes ?? 0;
+                    this.persistentCache.delete(key);
+                    this.persistentCache.set(key, entry); this.persistentBytes += entry.bytes;
+                }
+                this.trim();
+            } else if (stored != null) {
+                this.dirty = true; // Drop caches written by older versions.
             }
         } catch (error) { Logger.warn("Cache", "Failed to load cache", error); }
-        window.addEventListener("beforeunload", this.handleBeforeUnload);
-        this.saveToStorage();
+        finally {
+            window.addEventListener("beforeunload", this.handleBeforeUnload);
+            this.saveToStorage();
+        }
     }
 
-    private handleBeforeUnload = () => { void this.performNativeSave(); };
+    private handleBeforeUnload = () => { void this.persist(); };
 
     /** Returns a check that turns false once the cache is cleared, so in-flight results are not written back. */
     public generationGuard(): () => boolean {
@@ -73,9 +85,7 @@ export class TranslationCache {
     private remove(key: string) {
         const entry = this.persistentCache.get(key);
         if (entry) this.persistentBytes -= entry.bytes;
-        this.persistentCache.delete(key);
-        if (this.nativeKeys.has(key) || this.inFlightKeys.has(key)) this.changes.set(key, null);
-        else this.changes.delete(key);
+        if (this.persistentCache.delete(key)) this.dirty = true;
     }
 
     private trim() {
@@ -134,57 +144,34 @@ export class TranslationCache {
         }
     }
 
-    private performNativeSave(): Promise<void> {
+    private persist(): Promise<void> {
         this.savePromise = this.savePromise.then(async () => {
-            while (this.clearPending || this.changes.size) {
-                const generation = this.globalGeneration;
-                const patch: CachePatch = { version: CACHE_VERSION, clear: this.clearPending, entries: [], persist: false };
-                let bytes = 0;
-                for (const [key, value] of this.changes) {
-                    const size = cacheEntryBytes(key, value ?? "");
-                    if (patch.entries.length && (bytes + size > CACHE_PATCH_BYTE_LIMIT || patch.entries.length >= CACHE_PATCH_ENTRY_LIMIT)) break;
-                    patch.entries.push([key, value]); bytes += size;
-                }
-                for (const [key] of patch.entries) { this.changes.delete(key); this.inFlightKeys.add(key); }
-                this.clearPending = false;
-                patch.persist = this.changes.size === 0;
-                try {
-                    if (!await Native.batCacheSave(patch)) throw new Error("Native cache save failed");
-                    if (patch.persist) this.saveFailures = 0;
-                    if (generation === this.globalGeneration) {
-                        if (patch.clear) this.nativeKeys.clear();
-                        for (const [key, value] of patch.entries) {
-                            if (value === null) this.nativeKeys.delete(key); else this.nativeKeys.add(key);
-                        }
-                    }
-                } catch (error) {
-                    if (generation === this.globalGeneration) {
-                        this.clearPending ||= patch.clear;
-                        for (const [key, value] of patch.entries) {
-                            // The native process may have applied the patch before its disk write failed.
-                            if (value !== null) this.nativeKeys.add(key);
-                            if (!this.changes.has(key)) this.changes.set(key, value);
-                        }
-                    }
-                    Logger.warn("Cache", "Failed to save cache", error);
-                    this.saveFailures++;
-                    this.saveToStorage(Math.min(60000, CACHE_SAVE_DEBOUNCE * 2 ** Math.min(this.saveFailures - 1, 4)));
-                    return;
-                } finally { this.inFlightKeys.clear(); }
-            }
+            if (this.initPromise) await this.initPromise;
             if (this.saveTimeout) { clearTimeout(this.saveTimeout); this.saveTimeout = null; }
+            if (!this.dirty) return;
+            this.dirty = false;
+            const snapshot: StoredCache = { version: CACHE_VERSION, entries: Array.from(this.persistentCache, ([key, entry]) => [key, entry.value]) };
+            try {
+                await DataStore.set(CACHE_STORE_KEY, snapshot);
+                this.saveFailures = 0;
+            } catch (error) {
+                this.dirty = true;
+                this.saveFailures++;
+                Logger.warn("Cache", "Failed to save cache", error);
+                this.saveToStorage(Math.min(60000, CACHE_SAVE_DEBOUNCE * 2 ** Math.min(this.saveFailures - 1, 4)));
+            }
         });
         return this.savePromise;
     }
 
     private saveToStorage(delay = CACHE_SAVE_DEBOUNCE) {
-        if ((!this.clearPending && !this.changes.size) || this.saveTimeout) return;
-        this.saveTimeout = setTimeout(() => { this.saveTimeout = null; void this.performNativeSave(); }, delay);
+        if (!this.dirty || this.saveTimeout) return;
+        this.saveTimeout = setTimeout(() => { this.saveTimeout = null; void this.persist(); }, delay);
     }
 
     public async flush(): Promise<void> {
         if (this.saveTimeout) { clearTimeout(this.saveTimeout); this.saveTimeout = null; }
-        await this.performNativeSave();
+        await this.persist();
     }
 
     getPending(key: string, source: string): Promise<string | null> | undefined {
@@ -213,7 +200,7 @@ export class TranslationCache {
         const bytes = cacheEntryBytes(key, translated);
         if (bytes <= CACHE_ENTRY_BYTE_LIMIT) {
             this.persistentCache.set(key, { value: translated, bytes }); this.persistentBytes += bytes;
-            this.changes.set(key, translated); this.trim();
+            this.dirty = true; this.trim();
         }
         this.saveToStorage();
     }
@@ -224,7 +211,7 @@ export class TranslationCache {
         this.persistentCache.clear(); this.persistentBytes = 0;
         this.outgoingCache.clear(); this.outgoingBytes = 0;
         this.displayed.clear(); this.displayedBytes = 0;
-        this.pending.clear(); this.nativeKeys.clear(); this.changes.clear(); this.clearPending = true;
+        this.pending.clear(); this.dirty = true;
         this.globalGeneration++;
         this.saveToStorage();
     }

@@ -23,10 +23,7 @@ export interface PartialMessage {
     author?: { username?: string };
 }
 
-const getApiUrl = (modelName?: string) => {
-    const model = modelName || settings.store.geminiModel || "gemini-3.1-flash-lite";
-    return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-};
+const getModel = (modelName?: string) => (modelName || settings.store.geminiModel || "gemini-3.1-flash-lite").trim();
 
 
 /** The request body sent to generateContent (contents, generation config, safety settings). */
@@ -59,18 +56,18 @@ function geminiRateLimitError(raw: string, retryAfter: string | null) {
 // --- Helper: Unified API Fetch & Error Handling ---
 export function fetchGeminiAPI(payload: GeminiPayload, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
     apiKey = apiKey.trim();
-    return withRequestBackoff({ engine: "gemini", apiKey, model: engine || settings.store.geminiModel, endpoint: getApiUrl(engine) },
+    return withRequestBackoff({ engine: "gemini", apiKey, model: engine || settings.store.geminiModel, endpoint: "gemini:" + getModel(engine) },
         () => fetchGeminiResponse(payload, engine, apiKey, signal));
 }
 
 async function fetchGeminiResponse(payload: GeminiPayload, engine: string, apiKey: string, signal?: AbortSignal): Promise<string> {
     if (!apiKey) throw new Error("Gemini API Key is missing.");
 
-    const apiUrl = getApiUrl(engine);
+    const model = getModel(engine);
 
     let res;
     try {
-        res = await nativeRequest(id => Native.batGeminiFetch(apiUrl, apiKey, JSON.stringify(payload), id), signal);
+        res = await nativeRequest(id => Native.batGeminiFetch(model, apiKey, JSON.stringify(payload), id), signal);
     } catch (e) {
         Logger.warn("Gemini", "Network error during fetch", e);
         throw e;

@@ -31,7 +31,7 @@ test("native cancellation aborts HTTP and is scoped to the requesting renderer",
         signal = options.signal; signal.addEventListener("abort", () => reject(Error("aborted")), { once: true });
     });
     try {
-        const request = native.batGeminiFetch({ sender: { id: 1 } }, "https://example.test", "key", "{}", "request");
+        const request = native.batGeminiFetch({ sender: { id: 1 } }, "gemini-a", "key", "{}", "request");
         await native.batCancelRequest({ sender: { id: 2 } }, "request"); assert.equal(signal.aborted, false);
         await native.batCancelRequest({ sender: { id: 1 } }, "request"); assert.equal(signal.aborted, true);
         assert.equal((await request).ok, false);
@@ -197,11 +197,28 @@ test("paused-request toasts appear once per pause instead of once per failed bat
     assert.deepEqual(shown, ["Gemini: API rate limit exceeded Try again in 30s."]);
 });
 
-test("Gemini API keys are sent in a header, never in the URL", async () => {
-    const e = environment(), previous = global.fetch; let url, headers;
-    global.fetch = async (target, options) => { url = target; headers = options.headers; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
+test("Gemini API keys are sent in a header to the fixed Google host", async () => {
+    const e = environment(), previous = global.fetch; let url, headers, calls = 0;
+    global.fetch = async (target, options) => { calls++; url = target; headers = options.headers; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
     try {
-        await e.load("native.ts").batGeminiFetch({ sender: { id: 1 } }, "https://example.test/model:generateContent", "secret", "{}", "id");
-        assert.equal(url, "https://example.test/model:generateContent"); assert.equal(headers["x-goog-api-key"], "secret");
+        const native = e.load("native.ts");
+        await native.batGeminiFetch({ sender: { id: 1 } }, "gemini-3.1-flash-lite", "secret", "{}", "id");
+        assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent");
+        assert.equal(headers["x-goog-api-key"], "secret");
+        for (const model of ["../../evil", "a/b", "x?y", "", 5]) assert.equal((await native.batGeminiFetch({ sender: { id: 1 } }, model, "secret", "{}", "id")).ok, false);
+        assert.equal(calls, 1);
+    } finally { global.fetch = previous; }
+});
+
+test("DeepSeek endpoints must be plain https URLs", async () => {
+    const e = environment(), previous = global.fetch; let calls = 0;
+    global.fetch = async () => { calls++; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
+    try {
+        const native = e.load("native.ts");
+        assert.equal((await native.batDeepSeekFetch({ sender: { id: 1 } }, "https://api.deepseek.com/chat/completions", "key", "{}", "id")).ok, true);
+        for (const url of ["http://api.deepseek.com/chat", "file:///etc/passwd", "https://user:pw@example.com/", "not a url", ""]) {
+            assert.equal((await native.batDeepSeekFetch({ sender: { id: 1 } }, url, "key", "{}", "id")).ok, false, url);
+        }
+        assert.equal(calls, 1);
     } finally { global.fetch = previous; }
 });

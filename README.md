@@ -67,5 +67,5 @@ Configure your API key in the plugin settings.
 
 This plugin does not collect personal data. However, messages are sent to your chosen AI API; please use caution in channels with sensitive information.
 
-Translations are cached locally in `AlwaysTranslateCache.json` in Discord's user data folder (up to 8 MB), including the original message text. Use **Clear All Caches** in the plugin settings to delete it.
+Translations are cached locally in Vencord's DataStore (IndexedDB, up to 8 MB), including the original message text. Use **Clear All Caches** in the plugin settings to delete it.
 > **Disclaimer:** This plugin is not officially supported by Vencord.

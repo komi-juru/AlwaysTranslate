@@ -4,15 +4,29 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { app, IpcMainInvokeEvent } from "electron";
-import fs from "fs/promises";
-import path from "path";
+import { IpcMainInvokeEvent } from "electron";
 
 import { TRANSLATION_TIMEOUT_MS } from "./api/errors";
-import { CACHE_PERSISTENT_MAX_SIZE } from "./constants";
-import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_PATCH_ENTRY_LIMIT, CACHE_VERSION, cacheEntryBytes, type CachePatch } from "./utils/cachePolicy";
 
 const requests = new Map<string, AbortController>();
+const MAX_PAYLOAD_LENGTH = 4 * 1024 * 1024;
+
+const isText = (value: unknown, max = 1024): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+
+function invalid(message: string) {
+    return { ok: false, status: -1, data: message, retryAfter: null };
+}
+
+/** DeepSeek-compatible endpoints are user configurable, so only plain HTTPS URLs without credentials are accepted. */
+function deepSeekEndpoint(value: unknown): string | null {
+    if (!isText(value, 2048)) return null;
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+    } catch {
+        return null;
+    }
+}
 
 async function translationFetch(event: IpcMainInvokeEvent, requestId: string, url: string, init: RequestInit) {
     const key = event.sender.id + ":" + requestId;
@@ -32,20 +46,27 @@ async function translationFetch(event: IpcMainInvokeEvent, requestId: string, ur
 }
 
 export async function batCancelRequest(event: IpcMainInvokeEvent, requestId: string) {
+    if (!isText(requestId, 100)) return;
     requests.get(event.sender.id + ":" + requestId)?.abort();
 }
 
-export async function batGeminiFetch(event: IpcMainInvokeEvent, apiUrl: string, apiKey: string, payload: string, requestId: string) {
-    // The key goes in a header so it never appears in URLs, proxies or request logs.
-    return translationFetch(event, requestId, apiUrl, {
+export async function batGeminiFetch(event: IpcMainInvokeEvent, model: string, apiKey: string, payload: string, requestId: string) {
+    if (!isText(model, 100) || !/^[\w.-]+$/.test(model)) return invalid("Invalid Gemini model name");
+    if (!isText(apiKey) || !isText(payload, MAX_PAYLOAD_LENGTH) || !isText(requestId, 100)) return invalid("Invalid request");
+    // The host is fixed here; the key goes in a header so it never appears in URLs, proxies or request logs.
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    return translationFetch(event, requestId, url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: payload
     });
 }
 
-export async function batDeepSeekFetch(event: IpcMainInvokeEvent, apiUrl: string, apiKey: string, payload: string, requestId: string) {
-    return translationFetch(event, requestId, apiUrl, {
+export async function batDeepSeekFetch(event: IpcMainInvokeEvent, endpoint: string, apiKey: string, payload: string, requestId: string) {
+    const url = deepSeekEndpoint(endpoint);
+    if (!url) return invalid("DeepSeek endpoint must be an https:// URL");
+    if (!isText(apiKey) || !isText(payload, MAX_PAYLOAD_LENGTH) || !isText(requestId, 100)) return invalid("Invalid request");
+    return translationFetch(event, requestId, url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
         body: payload
@@ -53,6 +74,7 @@ export async function batDeepSeekFetch(event: IpcMainInvokeEvent, apiUrl: string
 }
 
 export async function batDeepSeekBalanceFetch(_: IpcMainInvokeEvent, apiKey: string) {
+    if (!isText(apiKey)) return { ok: false, status: -1, data: "Invalid API key" };
     try {
         const res = await fetch("https://api.deepseek.com/user/balance", {
             method: "GET",
@@ -67,73 +89,4 @@ export async function batDeepSeekBalanceFetch(_: IpcMainInvokeEvent, apiKey: str
     } catch (e) {
         return { ok: false, status: -1, data: String(e) };
     }
-}
-
-let cacheState: Promise<Map<string, { value: string; bytes: number }>> | null = null;
-let cacheWrite: Promise<unknown> = Promise.resolve();
-
-function trimCache(entries: Map<string, { value: string; bytes: number }>) {
-    let bytes = 0;
-    for (const entry of entries.values()) bytes += entry.bytes;
-    while (entries.size > CACHE_PERSISTENT_MAX_SIZE || bytes > CACHE_BYTE_BUDGET) {
-        const key = entries.keys().next().value!; bytes -= entries.get(key)!.bytes; entries.delete(key);
-    }
-}
-
-function loadCacheState() {
-    return cacheState ??= (async () => {
-        const entries = new Map<string, { value: string; bytes: number }>();
-        try {
-            const parsed = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "AlwaysTranslateCache.json"), "utf-8"));
-            if (parsed?.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
-                for (const [key, value] of Object.entries(parsed.entries)) {
-                    if (!key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
-                    const bytes = cacheEntryBytes(key, value);
-                    if (bytes <= CACHE_ENTRY_BYTE_LIMIT) entries.set(key, { value, bytes });
-                }
-                trimCache(entries);
-            }
-        } catch {}
-        return entries;
-    })();
-}
-
-function cacheSnapshot(entries: Map<string, { value: string; bytes: number }>) {
-    return JSON.stringify({ version: CACHE_VERSION, entries: Object.fromEntries(Array.from(entries, ([key, entry]) => [key, entry.value])) });
-}
-
-export async function batCacheLoad(_: IpcMainInvokeEvent): Promise<string> {
-    await cacheWrite;
-    return cacheSnapshot(await loadCacheState());
-}
-
-export function batCacheSave(_: IpcMainInvokeEvent, patch: CachePatch): Promise<boolean> {
-    const operation = cacheWrite.then(async () => {
-        if (patch?.version !== CACHE_VERSION || !Array.isArray(patch.entries) || patch.entries.length > CACHE_PATCH_ENTRY_LIMIT ||
-            !patch.entries.every(([key, value]) => typeof key === "string" && key.startsWith(CACHE_KEY_PREFIX) &&
-                (value === null || (typeof value === "string" && cacheEntryBytes(key, value) <= CACHE_ENTRY_BYTE_LIMIT)))) {
-            throw new Error("Invalid cache patch");
-        }
-        const entries = await loadCacheState();
-        if (patch.clear) entries.clear();
-        for (const [key, value] of patch.entries) {
-            entries.delete(key);
-            if (value !== null) entries.set(key, { value, bytes: cacheEntryBytes(key, value) });
-        }
-        if (patch.persist) {
-            trimCache(entries);
-            const destination = path.join(app.getPath("userData"), "AlwaysTranslateCache.json");
-            const temporary = destination + ".tmp";
-            try {
-                await fs.writeFile(temporary, cacheSnapshot(entries), "utf-8");
-                await fs.rename(temporary, destination);
-            } catch (error) {
-                await fs.unlink(temporary).catch(() => {});
-                throw error;
-            }
-        }
-        return true;
-    }).catch(error => { console.error("[AlwaysTranslate] Failed to save cache:", error); return false; });
-    cacheWrite = operation;
-    return operation;
 }

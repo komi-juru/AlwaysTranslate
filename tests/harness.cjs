@@ -19,15 +19,17 @@ const deferred = () => { let resolve, reject; const promise = new Promise((r, j)
 
 function environment(extra = {}) {
     const store = { geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
-    const native = { batCacheLoad: async () => null, batCacheSave: async () => true };
+    const native = {};
+    const dataStore = { values: new Map(), get: async key => dataStore.values.get(key), set: async (key, value) => { dataStore.values.set(key, structuredClone(value)); } };
     const mocks = {
+        "@api/DataStore": dataStore,
         "settings.ts": { settings: { store }, getChannelConfig: id => ({ allowed: true, config: store.channelList.find(c => c.id === id) }) },
         "utils/logger.ts": { Logger: { warn() {}, error() {}, info() {} } },
         "api/notify.ts": { reportTranslationError() {}, showApiToast() {}, describeTranslationError: error => error?.backoffUntil ? error.message : load("api/errors.ts").describeApiError(error?.status ?? null, error?.code ?? null, error?.message ?? String(error)) },
         "api/gemini.ts": { translateBatchWithGemini: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
         "api/deepseek.ts": { translateBatchWithDeepSeek: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
         "@webpack/common": { useRef: value => ({ current: value }), useStateFromStores: (_, fn) => fn(), ApplicationStore: { getApplication: () => undefined } },
-        "electron": { app: { getPath: () => "/unused" } }
+        "electron": {}
     };
     const modules = new Map();
     const window = new EventTarget();
@@ -48,7 +50,7 @@ function environment(extra = {}) {
         new Function("require", "module", "exports", "window", "VencordNative", "document", code)(localRequire, module, module.exports, window, { pluginHelpers: { AlwaysTranslate: native } }, document);
         return module.exports;
     }
-    return { store, native, mocks, load, window };
+    return { store, native, dataStore, mocks, load, window };
 }
 
 function task(id, text = id, messageId = "123456789012345678") {
