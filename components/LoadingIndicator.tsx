@@ -12,9 +12,9 @@ interface LoadingIndicatorProps {
 
 export function LoadingIndicator({ displayColor, topMargin, showSeparator }: LoadingIndicatorProps) {
     return (
-        <div className="bat-translation" style={{ color: displayColor, marginTop: topMargin }}>
+        <div className="bat-translation" style={{ marginTop: topMargin }}>
             {showSeparator && <div className="bat-separator" />}
-            <div className="bat-loading-wrapper" role="status" aria-label="Translating">
+            <div className="bat-loading-wrapper" role="status" aria-label="Translating" style={{ color: displayColor }}>
                 <div className="bat-loading-dots">
                     <div className="bat-dot" />
                     <div className="bat-dot" />
