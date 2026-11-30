@@ -49,6 +49,7 @@ export const GLOBAL_ENGINE_OPTIONS = [
     { label: "Disable", value: "disable" },
     { label: "Gemini", value: "gemini" },
     { label: "DeepSeek", value: "deepseek" },
+    { label: "OpenAI", value: "openai" },
 ];
 
 export const CHANNEL_ENGINE_OPTIONS = [

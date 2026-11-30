@@ -47,14 +47,14 @@ test("AI APIs reject missing, duplicate, unknown and malformed translation entri
         [{ id: "a", text: "one" }, { id: "b", text: 123 }],
         [{ id: "a", text: "one" }, { id: "b", text: " " }]];
     for (const engine of ["gemini", "deepseek"]) {
-        const e = environment(); delete e.mocks["api/" + engine + ".ts"];
+        const e = environment(); delete e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"];
         let response;
         if (engine === "gemini") e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(response) }] } }] }) });
-        else e.native.batDeepSeekFetch = async () => ({ ok: true, data: JSON.stringify({ choices: [{ message: { content: JSON.stringify(response) } }] }) });
-        const api = e.load("api/" + engine + ".ts");
+        else e.native.batChatFetch = async () => ({ ok: true, data: JSON.stringify({ choices: [{ message: { content: JSON.stringify(response) } }] }) });
+        const api = e.load("api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts");
         const call = () => engine === "gemini"
             ? api.translateBatchWithGemini("123", messages, "ko", "key", "", "model")
-            : api.translateBatchWithDeepSeek("123", messages, "ko", "key", "", "model");
+            : api.translateBatchWithChat("123", messages, "ko", "key", "", "model");
         response = valid; assert.deepEqual(await call(), [{ id: "a", text: "one" }, { id: "b", text: "two" }]);
         for (response of invalid) await assert.rejects(call(), /response|parse|translation/i);
         if (engine === "deepseek") {
@@ -68,7 +68,7 @@ test("Gemini errors and quota failures do not cancel an active DeepSeek batch", 
     for (const quota of [false, true]) {
         const e = environment(), deepseek = deferred(); let signal;
             e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Object.assign(Error("Gemini failed"), quota ? { status: 429, dailyQuota: true } : {}); };
-        e.mocks["api/deepseek.ts"].translateBatchWithDeepSeek = (...args) => { signal = args[6]; return deepseek.promise; };
+        e.mocks["api/chat.ts"].translateBatchWithChat = (...args) => { signal = args[6]; return deepseek.promise; };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
         const a = task("a"), b = task("b"); b.engine = "deepseek";
         worker.enqueue(a); worker.enqueue(b); worker.flushNow();
@@ -106,8 +106,8 @@ test("temporary failures increase the pause; cancellation does not block healthy
 });
 
 test("repeated DeepSeek 429 failures issue only one network request across channels", async () => {
-    const e = environment(); delete e.mocks["api/deepseek.ts"]; let calls = 0;
-    e.native.batDeepSeekFetch = async () => { calls++; return { ok: false, status: 429, retryAfter: "60", data: '{"error":{"message":"rate limit"}}' }; };
+    const e = environment(); delete e.mocks["api/chat.ts"]; let calls = 0;
+    e.native.batChatFetch = async () => { calls++; return { ok: false, status: 429, retryAfter: "60", data: '{"error":{"message":"rate limit"}}' }; };
     const { safeTranslate } = e.load("api/translate.ts");
     for (const channel of ["1", "2", "3"]) await assert.rejects(safeTranslate("hello", "ko", "deepseek", { gemini: "", deepseek: "key" }, channel, ""), /rate limit/i);
     assert.equal(calls, 1);
@@ -117,7 +117,7 @@ test("HTTP Retry-After values survive IPC and support seconds and dates", async 
     const e = environment(), previous = global.fetch;
     global.fetch = async () => ({ ok: false, status: 429, text: async () => "rate limited", headers: { get: () => "120" } });
     try {
-        const response = await e.load("native.ts").batDeepSeekFetch({ sender: { id: 1 } }, "https://example.test", "key", "{}", "id");
+        const response = await e.load("native.ts").batChatFetch({ sender: { id: 1 } }, "https://example.test", "key", "{}", "id");
         assert.equal(response.retryAfter, "120");
         const { parseRetryAfter } = e.load("api/errors.ts");
         assert.equal(parseRetryAfter(response.retryAfter), 120000); assert.equal(parseRetryAfter("garbage"), 0);
@@ -215,10 +215,29 @@ test("DeepSeek endpoints must be plain https URLs", async () => {
     global.fetch = async () => { calls++; return { ok: true, status: 200, text: async () => "{}", headers: { get: () => null } }; };
     try {
         const native = e.load("native.ts");
-        assert.equal((await native.batDeepSeekFetch({ sender: { id: 1 } }, "https://api.deepseek.com/chat/completions", "key", "{}", "id")).ok, true);
+        assert.equal((await native.batChatFetch({ sender: { id: 1 } }, "https://api.deepseek.com/chat/completions", "key", "{}", "id")).ok, true);
         for (const url of ["http://api.deepseek.com/chat", "file:///etc/passwd", "https://user:pw@example.com/", "not a url", ""]) {
-            assert.equal((await native.batDeepSeekFetch({ sender: { id: 1 } }, url, "key", "{}", "id")).ok, false, url);
+            assert.equal((await native.batChatFetch({ sender: { id: 1 } }, url, "key", "{}", "id")).ok, false, url);
         }
         assert.equal(calls, 1);
     } finally { global.fetch = previous; }
+});
+
+test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", async () => {
+    const e = environment({ openaiApiKey: "sk-test", openaiModel: "gpt-5.6-luna", openaiBaseUrl: "https://api.openai.com/v1/chat/completions" });
+    delete e.mocks["api/chat.ts"]; let call;
+    e.native.batChatFetch = async (endpoint, key, payload) => {
+        call = { endpoint, key, payload: JSON.parse(payload) };
+        const ids = Object.keys(JSON.parse(call.payload.messages[1].content.match(/<target_messages>\n(.*)\n<\/target_messages>/s)[1]));
+        const content = JSON.stringify(ids.map(id => ({ id, text: "안녕" })));
+        return { ok: true, status: 200, data: JSON.stringify({ choices: [{ message: { content } }] }) };
+    };
+    const { safeTranslate } = e.load("api/translate.ts");
+    assert.equal(await safeTranslate("hello", "ko", "openai", { openai: "sk-test" }, "123", ""), "안녕");
+    assert.equal(call.endpoint, "https://api.openai.com/v1/chat/completions"); assert.equal(call.key, "sk-test");
+    assert.equal(call.payload.model, "gpt-5.6-luna"); assert.equal(call.payload.reasoning_effort, "low");
+    assert.equal(call.payload.max_tokens, undefined); assert.equal(call.payload.temperature, undefined); assert.equal(call.payload.thinking, undefined);
+    const chat = e.load("api/chat.ts");
+    const legacy = chat.buildChatPayload("openai", "gpt-4o-mini", "s", "u", 100);
+    assert.equal(legacy.reasoning_effort, undefined); assert.equal(legacy.temperature, 0.3); assert.equal(legacy.max_completion_tokens, 100);
 });

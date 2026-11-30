@@ -34,6 +34,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         targetLang = "auto",
         geminiApiKey,
         deepseekApiKey,
+        openaiApiKey,
         skipOwnMessages,
         hideEmojis,
         _cacheVersion
@@ -45,6 +46,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         "targetLang",
         "geminiApiKey",
         "deepseekApiKey",
+        "openaiApiKey",
         "skipOwnMessages",
         "channelList",
         "translationMode",
@@ -52,6 +54,8 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         "geminiModel",
         "deepseekModel",
         "deepseekBaseUrl",
+        "openaiModel",
+        "openaiBaseUrl",
         "hideMentions",
         "_cacheVersion"
     ]);
@@ -94,6 +98,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         skipMessage,
         geminiApiKey,
         deepseekApiKey,
+        openaiApiKey,
         cachedTranslated,
         cacheRevision: _cacheVersion
     });

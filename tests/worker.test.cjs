@@ -25,7 +25,7 @@ test("hung AI requests abort at the task deadline and ignore late completion", a
     t.mock.timers.enable({ apis: ["setTimeout"] });
     for (const engine of ["gemini", "deepseek"]) {
         const e = environment(); const pending = deferred(); let signal;
-        e.mocks["api/" + engine + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithDeepSeek"] = (...args) => { signal = args[6]; return pending.promise; };
+        e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = (...args) => { signal = args[6]; return pending.promise; };
         const workers = e.load("api/worker.ts");
         const worker = new workers.AiChannelWorker("123");
         const job = task(engine); job.engine = engine; worker.enqueue(job); worker.flushNow(); await tick();
@@ -88,7 +88,7 @@ test("AI engines have separate bounded concurrency and cancelled waiters release
         peak = Math.max(peak, ++geminiActive); await held.promise; geminiActive--;
         return messages.map(m => ({ id: m.id, text: "done" }));
     };
-    e.mocks["api/deepseek.ts"].translateBatchWithDeepSeek = async (_, messages) => {
+    e.mocks["api/chat.ts"].translateBatchWithChat = async (_, messages) => {
         deepseekCalls++; return messages.map(m => ({ id: m.id, text: "independent" }));
     };
     const workers = ["1", "2", "3", "4"].map(id => new AiChannelWorker(id));
@@ -149,7 +149,7 @@ test("batch packing respects both total characters and message count without spl
 test("workers cap each API batch at 6000 characters for both AI engines", async () => {
     for (const engine of ["gemini", "deepseek"]) {
         const e = environment(), requests = [];
-        e.mocks["api/" + engine + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithDeepSeek"] = async (_, messages) => {
+        e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = async (_, messages) => {
             requests.push(messages); return messages.map(m => ({ id: m.id, text: "done" }));
         };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
@@ -163,7 +163,7 @@ test("workers cap each API batch at 6000 characters for both AI engines", async 
 test("long message translations reassemble in source order and retain code and links", async () => {
     for (const engine of ["gemini", "deepseek"]) {
         const e = environment(), batches = [];
-        e.mocks["api/" + engine + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithDeepSeek"] = async (_, messages, target, key, prompt) => {
+        e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = async (_, messages, target, key, prompt) => {
             assert.equal(target, "ko"); assert.equal(prompt, "keep tone"); batches.push(messages);
             return messages.map(m => ({ id: m.id, text: m.text.toUpperCase() }));
         };
@@ -294,7 +294,7 @@ test("a channel backlog does not monopolize all global request slots", async () 
 test("a failed long translation cancels only its own remaining chunks for both engines", async () => {
     for (const engine of ["gemini", "deepseek"]) {
         const e = environment(), first = deferred(), second = deferred(), requests = [];
-        e.mocks["api/" + engine + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithDeepSeek"] = (...args) => {
+        e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = (...args) => {
             requests.push(args);
             if (requests.length === 1) return first.promise;
             if (requests.length === 2) return second.promise;

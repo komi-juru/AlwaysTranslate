@@ -7,6 +7,7 @@
 import { getChannelConfig, settings } from "../settings";
 import { splitTranslationText } from "../utils/batching";
 import { IS_CUSTOM_EMOJI, IS_USER_MENTION, PROTECTED_CONTENT, shouldTranslate, UNICODE_EMOJI } from "../utils/message";
+import { type ApiKeys, providerConfig, providerOf } from "./providers";
 import { AiChannelWorker, aiWorkers, resetAllWorkers } from "./worker";
 
 export function resetTranslationQueues() {
@@ -22,7 +23,7 @@ export async function translate(
     text: string,
     targetLang: string,
     engine: string,
-    apiKeys: { gemini: string, deepseek: string },
+    apiKeys: ApiKeys,
     customPrompt?: string
 ): Promise<string> {
     const parts = splitTranslationText(text);
@@ -41,13 +42,14 @@ async function translateChunk(
     text: string,
     targetLang: string,
     engine: string,
-    apiKeys: { gemini: string, deepseek: string },
+    apiKeys: ApiKeys,
     customPrompt?: string,
     groupId?: string
 ): Promise<string> {
-    if (engine?.startsWith("gemini") || engine?.startsWith("deepseek")) {
-        const isDeepSeek = engine.startsWith("deepseek");
-        const engineKey = isDeepSeek ? apiKeys.deepseek : apiKeys.gemini;
+    const provider = providerOf(engine);
+    if (provider) {
+        const engineKey = apiKeys[provider] ?? "";
+        const { model, endpoint } = providerConfig(provider);
 
         const result = await new Promise<string>((resolve, reject) => {
             const { config } = getChannelConfig(channelId);
@@ -61,8 +63,7 @@ async function translateChunk(
             const taskId = crypto.randomUUID();
             worker.enqueue({
                 id: taskId, groupId, messageId, channelId, text, resolve, reject, targetLang, apiKey: engineKey, engine, dmPrompt,
-                model: isDeepSeek ? settings.store.deepseekModel : settings.store.geminiModel,
-                endpoint: isDeepSeek ? settings.store.deepseekBaseUrl : undefined
+                model, endpoint
             });
         });
 
@@ -107,7 +108,7 @@ export async function safeTranslate(
     content: string,
     targetLang: string,
     engine: string,
-    apiKeys: { gemini: string, deepseek: string },
+    apiKeys: ApiKeys,
     channelId?: string,
     messageId?: string,
     customPrompt?: string,

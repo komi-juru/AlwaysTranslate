@@ -42,5 +42,6 @@ export const AI_REQUEST_CONCURRENCY = 2;
 
 export const aiRequestLimiters = {
     gemini: createRequestLimiter(AI_REQUEST_CONCURRENCY),
-    deepseek: createRequestLimiter(AI_REQUEST_CONCURRENCY)
+    deepseek: createRequestLimiter(AI_REQUEST_CONCURRENCY),
+    openai: createRequestLimiter(AI_REQUEST_CONCURRENCY)
 };

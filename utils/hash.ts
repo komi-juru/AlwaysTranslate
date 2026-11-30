@@ -5,6 +5,7 @@
  */
 
 import { TRANSLATION_PROMPT_REVISION } from "../api/geminiPrompt";
+import { providerConfig, providerOf } from "../api/providers";
 import { getChannelConfig, settings } from "../settings";
 import { CACHE_KEY_PREFIX } from "./cachePolicy";
 
@@ -31,9 +32,8 @@ export function getCacheKey(
     sourceText: string
 ): string {
     const config = channelId ? getChannelConfig(channelId).config : null;
-    const model = engine.startsWith("gemini") ? settings.store.geminiModel
-        : engine.startsWith("deepseek") ? settings.store.deepseekModel : "";
-    const endpoint = engine.startsWith("deepseek") ? settings.store.deepseekBaseUrl : "";
+    const provider = providerOf(engine);
+    const { model = "", endpoint = "" } = provider ? providerConfig(provider) : {};
     const context = JSON.stringify([
         engine, model, endpoint, targetLang, config?.aiCustomPrompt || "",
         settings.store.hideEmojis,

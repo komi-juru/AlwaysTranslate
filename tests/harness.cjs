@@ -27,7 +27,7 @@ function environment(extra = {}) {
         "utils/logger.ts": { Logger: { warn() {}, error() {}, info() {} } },
         "api/notify.ts": { reportTranslationError() {}, showApiToast() {}, describeTranslationError: error => error?.backoffUntil ? error.message : load("api/errors.ts").describeApiError(error?.status ?? null, error?.code ?? null, error?.message ?? String(error)) },
         "api/gemini.ts": { translateBatchWithGemini: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
-        "api/deepseek.ts": { translateBatchWithDeepSeek: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
+        "api/chat.ts": { translateBatchWithChat: async (_, messages) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
         "@webpack/common": { useRef: value => ({ current: value }), useStateFromStores: (_, fn) => fn(), ApplicationStore: { getApplication: () => undefined } },
         "electron": {}
     };

@@ -7,10 +7,11 @@
 import { BATCH_DEBOUNCE_MS } from "../constants";
 import { batchTranslationTasks } from "../utils/batching";
 import { Logger } from "../utils/logger";
-import { translateBatchWithDeepSeek } from "./deepseek";
+import { translateBatchWithChat } from "./chat";
 import { TRANSLATION_TIMEOUT_MS } from "./errors";
 import { translateBatchWithGemini } from "./gemini";
 import { reportTranslationError, showApiToast } from "./notify";
+import { providerOf } from "./providers";
 import { AI_REQUEST_CONCURRENCY, aiRequestLimiters } from "./requestLimiter";
 
 function limitTask(task: TranslationTask, expire: () => void, fail: (error: Error) => void) {
@@ -150,10 +151,9 @@ export class AiChannelWorker {
         const order = new Map(currentTasks.map((task, index) => [task, index]));
         const batches = Array.from(grouped.values()).flatMap(tasks => batchTranslationTasks(tasks));
         batches.sort((a, b) => order.get(a[0])! - order.get(b[0])!);
-        const queues = [
-            batches.filter(batch => !batch[0].engine.startsWith("deepseek")),
-            batches.filter(batch => batch[0].engine.startsWith("deepseek"))
-        ];
+        // One queue per provider, so a slow or rate-limited provider never blocks another.
+        const queues = (["gemini", "deepseek", "openai"] as const)
+            .map(provider => batches.filter(batch => (providerOf(batch[0].engine) ?? "gemini") === provider));
         await Promise.all(queues.flatMap(queue => {
             let next = 0;
             const consume = async () => {
@@ -175,7 +175,8 @@ export class AiChannelWorker {
         const { targetLang, apiKey, engine, dmPrompt, model, endpoint } = batch[0];
         const controller = new AbortController();
         this.activeBatches.set(controller, new Set(batch.filter(isLive).map(task => task.id)));
-        const limiter = aiRequestLimiters[engine.startsWith("deepseek") ? "deepseek" : "gemini"];
+        const provider = providerOf(engine) ?? "gemini";
+        const limiter = aiRequestLimiters[provider];
         let release: (() => void) | null = null;
         let onAbort: (() => void) | undefined;
         try {
@@ -186,9 +187,9 @@ export class AiChannelWorker {
                 controller.signal.addEventListener("abort", onAbort, { once: true });
             });
             const messages = batch.filter(isLive).map(task => ({ id: task.id, text: task.text }));
-            const request = engine.startsWith("deepseek")
-                ? translateBatchWithDeepSeek(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal, endpoint)
-                : translateBatchWithGemini(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal);
+            const request = provider === "gemini"
+                ? translateBatchWithGemini(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal)
+                : translateBatchWithChat(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal, endpoint, provider);
             const results = await Promise.race([request, aborted]);
             if (generation !== this.generation) return;
             const resultMap = new Map(results.map(result => [result.id, result.text]));
@@ -205,7 +206,7 @@ export class AiChannelWorker {
                 this.registry.delete(task.id);
             }
             try {
-                reportTranslationError(engine.startsWith("deepseek") ? "deepseek" : "gemini", error);
+                reportTranslationError(provider, error);
             } catch (notificationError) {
                 Logger.warn("Translate", "Failed to report translation error", notificationError);
             }

@@ -85,6 +85,18 @@ export const settings = definePluginSettings({
         type: OptionType.CUSTOM,
         default: "deepseek-v4-flash",
     },
+    openaiApiKey: {
+        type: OptionType.CUSTOM,
+        default: "",
+    },
+    openaiBaseUrl: {
+        type: OptionType.CUSTOM,
+        default: "https://api.openai.com/v1/chat/completions",
+    },
+    openaiModel: {
+        type: OptionType.CUSTOM,
+        default: "gpt-5.6-luna",
+    },
     geminiQuotaLocks: {
         type: OptionType.CUSTOM,
         default: {} as Record<string, GeminiQuotaLockState>,

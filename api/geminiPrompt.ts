@@ -36,12 +36,12 @@ export function buildBatchUserPromptContext(messages: { id: string; text: string
     return "<target_messages>\n" + JSON.stringify(messages) + "\n</target_messages>";
 }
 
-export function buildDeepSeekSystemPrompt(): string {
+export function buildChatSystemPrompt(): string {
     return TRANSLATION_RULES
         + '\nInput: a JSON object inside <target_messages>, mapping IDs to text. Output: a JSON object {"input ID":"translation"}.';
 }
 
-export function buildDeepSeekUserPrompt(targetLang: string, customPrompt: string, messages: { id: string; text: string }[]): string {
+export function buildChatUserPrompt(targetLang: string, customPrompt: string, messages: { id: string; text: string }[]): string {
     return "Target language: " + getLanguageName(targetLang) + ".\n" + customInstructions(customPrompt)
         + "<target_messages>\n" + JSON.stringify(Object.fromEntries(messages.map(message => [message.id, message.text]))) + "\n</target_messages>";
 }

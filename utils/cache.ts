@@ -6,6 +6,7 @@
 
 import * as DataStore from "@api/DataStore";
 
+import { providerOf } from "../api/providers";
 import { CACHE_MAX_SIZE, CACHE_PERSISTENT_MAX_SIZE, CACHE_SAVE_DEBOUNCE } from "../constants";
 import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_VERSION, cacheEntryBytes, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
 import { getChannelCachePrefix } from "./hash";
@@ -194,7 +195,7 @@ export class TranslationCache {
     public peek(key: string): string | undefined { return this.persistentCache.get(key)?.value; }
 
     set(key: string, translated: string, engine: string) {
-        if (!engine.startsWith("gemini") && !engine.startsWith("deepseek")) return;
+        if (!providerOf(engine)) return;
         if (this.peek(key) === translated) { this.get(key); return; }
         this.remove(key);
         const bytes = cacheEntryBytes(key, translated);

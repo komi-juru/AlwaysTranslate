@@ -71,7 +71,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
         return;
     }
 
-    const { translationEngine, geminiApiKey, deepseekApiKey } = settings.store;
+    const { translationEngine, geminiApiKey, deepseekApiKey, openaiApiKey } = settings.store;
     let targetLang = config?.lang || "auto";
     const engine = !config?.engine || config.engine === "default" ? translationEngine : config.engine;
     if (engine === "disable") return;
@@ -105,7 +105,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
             if (!shouldTranslate(original, targetLang)) return;
         }
         const result = await safeTranslate(original, targetLang, engine,
-            { gemini: geminiApiKey, deepseek: deepseekApiKey },
+            { gemini: geminiApiKey, deepseek: deepseekApiKey, openai: openaiApiKey },
             channelId, undefined, config?.outgoingCustomPrompt?.trim() || "", true);
         if (!isActive() || token.signal.aborted) return { cancel: true };
         if (!result) {

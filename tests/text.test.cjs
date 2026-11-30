@@ -15,7 +15,7 @@ test("translation ignores legacy glossary settings and preserves tokens and cust
         received.push({ text: args[1][0].text, prompt: args[4] });
         return args[1].map(m => ({ id: m.id, text: "translated:" + m.text }));
     };
-    e.mocks["api/deepseek.ts"].translateBatchWithDeepSeek = e.mocks["api/gemini.ts"].translateBatchWithGemini;
+    e.mocks["api/chat.ts"].translateBatchWithChat = e.mocks["api/gemini.ts"].translateBatchWithGemini;
     const { safeTranslate } = e.load("api/translate.ts");
     const text = "hello <@123> https://example.test \u0060code\u0060";
     for (const engine of ["gemini", "deepseek"]) {

@@ -22,6 +22,7 @@ interface UseTranslationExecutionProps {
     skipMessage: boolean;
     geminiApiKey?: string;
     deepseekApiKey?: string;
+    openaiApiKey?: string;
     cachedTranslated: string | undefined;
     cacheRevision: number;
 }
@@ -41,6 +42,7 @@ export function useTranslationExecution({
     skipMessage,
     geminiApiKey,
     deepseekApiKey,
+    openaiApiKey,
     cachedTranslated,
     cacheRevision
 }: UseTranslationExecutionProps) {
@@ -102,7 +104,7 @@ export function useTranslationExecution({
                     content,
                     resolvedTarget,
                     currentEngine,
-                    { gemini: geminiApiKey || "", deepseek: deepseekApiKey || "" },
+                    { gemini: geminiApiKey || "", deepseek: deepseekApiKey || "", openai: openaiApiKey || "" },
                     channelId,
                     messageId,
                     undefined,
@@ -149,6 +151,7 @@ export function useTranslationExecution({
         currentEngine,
         geminiApiKey,
         deepseekApiKey,
+        openaiApiKey,
         skipMessage,
         shouldTranslateContent,
         cachedTranslated,

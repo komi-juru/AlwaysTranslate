@@ -9,8 +9,9 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { Heading as FormTitle } from "@components/Heading";
 import { TextInput, useEffect, useState } from "@webpack/common";
 
-import { requestDeepSeek } from "../api/deepseekRequest";
+import { requestChat } from "../api/chatRequest";
 import { translateBatchWithGemini } from "../api/gemini";
+import { CHAT_PROVIDERS, type ChatProvider } from "../api/providers";
 import { settings } from "../settings";
 
 function GeminiApiKeyInput({ setValue }: { setValue: (val: string) => void }) {
@@ -89,40 +90,30 @@ function GeminiApiKeyInput({ setValue }: { setValue: (val: string) => void }) {
     );
 }
 
-function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) {
-    const { deepseekApiKey, deepseekBaseUrl, deepseekModel } = settings.use(["deepseekApiKey", "deepseekBaseUrl", "deepseekModel"]);
+function ChatApiKeyInput({ provider }: { provider: ChatProvider; }) {
+    const keys = { apiKey: `${provider}ApiKey`, baseUrl: `${provider}BaseUrl`, model: `${provider}Model` } as const;
+    const values = settings.use([keys.apiKey, keys.baseUrl, keys.model]);
+    const apiKey: string = values[keys.apiKey];
+    const baseUrl: string = values[keys.baseUrl];
+    const model: string = values[keys.model];
+    const defaults = CHAT_PROVIDERS[provider];
     const [show, setShow] = useState(false);
     const [validating, setValidating] = useState(false);
     const [status, setStatus] = useState<"idle"|"success"|"error">("idle");
     const [errorMsg, setErrorMsg] = useState("");
 
-    useEffect(() => setStatus("idle"), [deepseekModel]);
+    useEffect(() => setStatus("idle"), [model]);
 
     const handleValidate = async () => {
-        if (!deepseekApiKey) return;
+        if (!apiKey) return;
         setValidating(true);
         setStatus("idle");
         try {
-            const endpoint = deepseekBaseUrl || "https://api.deepseek.com/chat/completions";
-            const modelName = deepseekModel || "deepseek-v4-flash";
-
-            const res = await requestDeepSeek({
+            const modelName = model || defaults.model;
+            await requestChat(provider, {
                 model: modelName,
-                messages: [{ role: "user", content: "hello" }],
-                stream: false
-            }, deepseekApiKey.trim(), modelName, endpoint);
-
-            if (!res.ok) {
-                let errorDetails = "Invalid API Key";
-                try {
-                    const parsed = JSON.parse(res.data);
-                    if (parsed.error?.message) {
-                        errorDetails = parsed.error.message;
-                    }
-                } catch (e) {}
-                throw new Error(errorDetails);
-            }
-
+                messages: [{ role: "user", content: "hello" }]
+            }, apiKey, modelName, baseUrl || defaults.endpoint);
             setStatus("success");
             setErrorMsg("");
         } catch (e) {
@@ -134,16 +125,15 @@ function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) 
 
     return (
         <section style={{ marginBottom: "20px" }}>
-            <FormTitle>DeepSeek API Key</FormTitle>
+            <FormTitle>{defaults.name} API Key</FormTitle>
         <div style={{ marginTop: "8px" }}>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
                 <div style={{ flex: "1 1 180px", minWidth: 0 }}>
                     <TextInput
                         type={show ? "text" : "password"}
-                        value={deepseekApiKey}
+                        value={apiKey}
                         onChange={(val: string) => {
-                            settings.store.deepseekApiKey = val;
-                            setValue(val);
+                            settings.store[keys.apiKey] = val;
                             setStatus("idle");
                         }}
                         placeholder="Enter API Key..."
@@ -161,7 +151,7 @@ function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) 
                     size="small"
                     variant={status === "success" ? "positive" : status === "error" ? "dangerPrimary" : "primary"}
                     onClick={handleValidate}
-                    disabled={validating || !deepseekApiKey}
+                    disabled={validating || !apiKey}
                     style={{ height: "40px", minWidth: "80px", padding: "0 16px" }}
                 >
                     {validating ? "Testing..." : (status === "success" ? "Valid!" : (status === "error" ? "Failed" : "Test Key"))}
@@ -183,12 +173,12 @@ function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) 
             </div>
             <TextInput
                 type="text"
-                value={deepseekBaseUrl}
+                value={baseUrl}
                 onChange={(val: string) => {
-                    settings.store.deepseekBaseUrl = val;
+                    settings.store[keys.baseUrl] = val;
                     setStatus("idle");
                 }}
-                placeholder="https://api.deepseek.com/chat/completions"
+                placeholder={defaults.endpoint}
             />
 
         </div>
@@ -198,10 +188,11 @@ function DeepSeekApiKeyInput({ setValue }: { setValue: (val: string) => void }) 
 
 export const ApiKeysManager = ErrorBoundary.wrap(function ApiKeysManager() {
     const [expanded, setExpanded] = useState(false);
-    const { geminiModel, deepseekModel } = settings.use(["geminiModel", "deepseekModel"]);
+    const { geminiModel, deepseekModel, openaiModel } = settings.use(["geminiModel", "deepseekModel", "openaiModel"]);
     const engines = [
-        { name: "Gemini", model: geminiModel, setModel: (value: string) => { settings.store.geminiModel = value; }, Input: GeminiApiKeyInput },
-        { name: "DeepSeek", model: deepseekModel, setModel: (value: string) => { settings.store.deepseekModel = value; }, Input: DeepSeekApiKeyInput },
+        { name: "Gemini", model: geminiModel, setModel: (value: string) => { settings.store.geminiModel = value; }, input: <GeminiApiKeyInput setValue={() => {}} /> },
+        { name: "DeepSeek", model: deepseekModel, setModel: (value: string) => { settings.store.deepseekModel = value; }, input: <ChatApiKeyInput provider="deepseek" /> },
+        { name: "OpenAI", model: openaiModel, setModel: (value: string) => { settings.store.openaiModel = value; }, input: <ChatApiKeyInput provider="openai" /> },
     ];
 
     return (
@@ -212,9 +203,9 @@ export const ApiKeysManager = ErrorBoundary.wrap(function ApiKeysManager() {
                 {expanded ? "▾ API keys" : "▸ API keys"}
             </Button>
             <div id="bat-api-keys" hidden={!expanded}>
-                {engines.map(({ name, model, setModel, Input }) => (
+                {engines.map(({ name, model, setModel, input }) => (
                     <section key={name} style={{ padding: "16px 0", borderBottom: "1px solid var(--border-subtle)" }}>
-                        <Input setValue={() => {}} />
+                        {input}
                         {setModel && (
                             <div>
                                 <FormTitle>Model</FormTitle>

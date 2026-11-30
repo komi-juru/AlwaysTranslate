@@ -9,7 +9,7 @@ Real-time AI translation for Vencord.
 
 ## Features
 
-- **AI translation** – Gemini or DeepSeek, keeping tone and slang.
+- **AI translation** – Gemini, DeepSeek or OpenAI, keeping tone and slang.
 - **Outgoing translation** – Write in your language, send it translated.
 - **Per-channel settings** – Language and engine per server or DM.
 
@@ -60,6 +60,7 @@ Configure your API key in the plugin settings.
 
 - **Gemini** – https://aistudio.google.com/api-keys
 - **DeepSeek** – https://platform.deepseek.com/
+- **OpenAI** – https://platform.openai.com/api-keys (the Base URL also accepts any OpenAI-compatible API, such as OpenRouter or Groq)
 
 ---
 

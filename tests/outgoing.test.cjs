@@ -139,7 +139,7 @@ test("Auto language detection supports all engines and reuses only the current s
             calls++; assert.match(payload.contents[0].parts[0].text, /こんにちは/);
             return JSON.stringify({ language: "ja", confident: true });
         };
-        e.native.batDeepSeekFetch = async () => {
+        e.native.batChatFetch = async () => {
             calls++; return { ok: true, data: JSON.stringify({ choices: [{ message: { content: '{"language":"ja","confident":true}' } }] }) };
         };
         const { detectOutgoingLanguage, clearDetectedLanguages } = e.load("api/detectLanguage.ts");
@@ -224,7 +224,7 @@ test("unchanged successful outgoing translations send the original without a pre
             });
             e.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
             e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing: () => { cacheWrites++; } }) } };
-            e.mocks["api/" + engine + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithDeepSeek"] = async (_, messages) => messages.map(m => ({ id: m.id, text: m.text }));
+            e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = async (_, messages) => messages.map(m => ({ id: m.id, text: m.text }));
             const message = { content: original, attachments: [{ id: "file" }] };
             assert.equal(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), undefined);
             assert.equal(message.content, original); assert.deepEqual(message.attachments, [{ id: "file" }]);
@@ -299,8 +299,8 @@ test("outgoing messages preserve mentions and emojis regardless of appearance se
  const original='<@123> <@&456> 안녕하세요 😀 <:wave:789>',notices=[];let draft=original;
  Object.assign(e.mocks['@webpack/common'],{DraftType:{ChannelMessage:0},DraftStore:{getDraft:()=>draft,addChangeListener(){},removeChangeListener(){}},SelectedChannelStore:{getChannelId:()=> '123'},ReactDOM:{flushSync:fn=>fn()},ComponentDispatch:{dispatchToLastSubscribed:(event,data)=>{draft=event==='CLEAR_TEXT'?'':draft+data.rawText;}}});
  e.mocks['utils/toast.ts']={showTranslationToast:text=>notices.push(text)};
- const api=engine==='gemini'?'translateBatchWithGemini':'translateBatchWithDeepSeek';
- e.mocks['api/'+engine+'.ts'][api]=async(_,messages)=>messages.map(m=>({id:m.id,text:m.text.replace('안녕하세요','Hello')}));
+ const api=engine==='gemini'?'translateBatchWithGemini':'translateBatchWithChat';
+ e.mocks['api/'+(engine==='gemini'?'gemini':'chat')+'.ts'][api]=async(_,messages)=>messages.map(m=>({id:m.id,text:m.text.replace('안녕하세요','Hello')}));
  const outgoing=e.load('api/outgoing.ts'),message={content:original};
  const outcome=await outgoing.handleOutgoingTranslation('123',message,()=>true);
  if(preview){assert.deepEqual(outcome,{cancel:true});await new Promise(resolve=>setTimeout(resolve,5));assert.equal(draft,original.replace('안녕하세요','Hello'));}

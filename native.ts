@@ -17,8 +17,8 @@ function invalid(message: string) {
     return { ok: false, status: -1, data: message, retryAfter: null };
 }
 
-/** DeepSeek-compatible endpoints are user configurable, so only plain HTTPS URLs without credentials are accepted. */
-function deepSeekEndpoint(value: unknown): string | null {
+/** Chat Completions endpoints are user configurable, so only plain HTTPS URLs without credentials are accepted. */
+function chatEndpoint(value: unknown): string | null {
     if (!isText(value, 2048)) return null;
     try {
         const url = new URL(value);
@@ -62,31 +62,13 @@ export async function batGeminiFetch(event: IpcMainInvokeEvent, model: string, a
     });
 }
 
-export async function batDeepSeekFetch(event: IpcMainInvokeEvent, endpoint: string, apiKey: string, payload: string, requestId: string) {
-    const url = deepSeekEndpoint(endpoint);
-    if (!url) return invalid("DeepSeek endpoint must be an https:// URL");
+export async function batChatFetch(event: IpcMainInvokeEvent, endpoint: string, apiKey: string, payload: string, requestId: string) {
+    const url = chatEndpoint(endpoint);
+    if (!url) return invalid("API endpoint must be an https:// URL");
     if (!isText(apiKey) || !isText(payload, MAX_PAYLOAD_LENGTH) || !isText(requestId, 100)) return invalid("Invalid request");
     return translationFetch(event, requestId, url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
         body: payload
     });
-}
-
-export async function batDeepSeekBalanceFetch(_: IpcMainInvokeEvent, apiKey: string) {
-    if (!isText(apiKey)) return { ok: false, status: -1, data: "Invalid API key" };
-    try {
-        const res = await fetch("https://api.deepseek.com/user/balance", {
-            method: "GET",
-            headers: {
-                "Authorization": `Bearer ${apiKey}`,
-                "Accept": "application/json"
-            }
-        });
-
-        const text = await res.text();
-        return { ok: res.ok, status: res.status, data: text };
-    } catch (e) {
-        return { ok: false, status: -1, data: String(e) };
-    }
 }
