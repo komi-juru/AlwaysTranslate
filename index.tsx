@@ -17,8 +17,8 @@ import { ApiKeysManager } from "./components/ApiKeyInput";
 import { ChannelManager } from "./components/ChannelManager";
 import { ClearCacheButton } from "./components/ClearCacheButton";
 import { ColorPickerInput } from "./components/ColorPickerInput";
-import { GithubLinkInjector } from "./components/GithubLinkInjector";
 import { TranslateHeaderButton } from "./components/HeaderBarIcon";
+import { PluginLinks } from "./components/PluginLinks";
 import { TranslationAccessory } from "./components/TranslationAccessory";
 import { normalizeTranslationEngines, settings } from "./settings";
 import { TranslationCache } from "./utils/cache";
@@ -32,7 +32,7 @@ const SettingsHeader = ({ title }: { title: string }) => (
 );
 
 // Wire up dynamic COMPONENT settings (avoids circular imports)
-settings.def.ui_githubLink.component = GithubLinkInjector;
+settings.def.ui_githubLink.component = () => <PluginLinks pluginName="AlwaysTranslate" repo="https://github.com/komi-juru/alwaystranslate" />;
 settings.def.header_translation.component = () => <SettingsHeader title="Translation" />;
 settings.def.header_management.component = () => <SettingsHeader title="Channels & Outgoing Messages" />;
 settings.def.header_design.component = () => <SettingsHeader title="Appearance" />;
