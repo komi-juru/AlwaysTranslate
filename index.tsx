@@ -11,6 +11,7 @@ import { Divider } from "@components/Divider";
 import { Heading as FormTitle } from "@components/Heading";
 import definePlugin from "@utils/types";
 
+import { loadDailyLocks } from "./api/backoff";
 import { handleOutgoingTranslation, resetOutgoingTranslations } from "./api/outgoing";
 import { resetTranslationQueues } from "./api/translate";
 import { ApiKeysManager } from "./components/ApiKeyInput";
@@ -18,9 +19,9 @@ import { ChannelManager } from "./components/ChannelManager";
 import { ClearCacheButton } from "./components/ClearCacheButton";
 import { ColorPickerInput } from "./components/ColorPickerInput";
 import { TranslateHeaderButton } from "./components/HeaderBarIcon";
-import { PluginLinks } from "./components/PluginLinks";
 import { TranslationAccessory } from "./components/TranslationAccessory";
 import { normalizeTranslationEngines, settings } from "./settings";
+import { PluginLinks } from "./shared/PluginLinks";
 import { TranslationCache } from "./utils/cache";
 
 
@@ -60,7 +61,7 @@ export default definePlugin({
         const generation = ++lifecycleGeneration;
         resetTranslationQueues();
         normalizeTranslationEngines();
-        await TranslationCache.getInstance().init();
+        await Promise.all([TranslationCache.getInstance().init(), loadDailyLocks()]);
         if (generation !== lifecycleGeneration) return;
         pluginStarted = true;
         addMessageAccessory("AlwaysTranslate", props => <TranslationAccessory message={props.message} />, 0);

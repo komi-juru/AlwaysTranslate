@@ -157,17 +157,19 @@ test("toast deduplication stays bounded while retaining recent repeats", () => {
 
 test("Gemini daily quota pauses only that key and model until Pacific midnight and survives a restart", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 29, 12) });
-    const e = environment({ geminiQuotaLocks: { "raw-legacy-api-key": { rpmUntil: Date.now() + 1000 } } });
-    const { withRequestBackoff, getNextPacificMidnight } = e.load("api/backoff.ts");
+    const e = environment();
+    const { withRequestBackoff, getNextPacificMidnight, QUOTA_STORE_KEY } = e.load("api/backoff.ts");
     const scope = { engine: "gemini", apiKey: "key", model: "model", endpoint: "url" };
     let calls = 0;
     const exhausted = () => withRequestBackoff(scope, async () => { calls++; throw Object.assign(Error("Daily quota reached."), { status: 429, dailyQuota: true }); });
     await assert.rejects(exhausted(), /Daily quota/); await assert.rejects(exhausted(), /Resets/); assert.equal(calls, 1);
     assert.equal(await withRequestBackoff({ ...scope, model: "other" }, async () => "other model"), "other model");
-    const locks = Object.entries(e.store.geminiQuotaLocks);
-    assert.equal(locks.length, 1); assert.match(locks[0][0], /^[0-9a-f]{16}$/); assert.equal(locks[0][1].rpdUntil, getNextPacificMidnight());
-    assert.ok(!JSON.stringify(e.store.geminiQuotaLocks).includes("key"));
-    const restarted = environment({ geminiQuotaLocks: e.store.geminiQuotaLocks });
+    await tick();
+    const locks = Object.entries(e.dataStore.values.get(QUOTA_STORE_KEY));
+    assert.equal(locks.length, 1); assert.match(locks[0][0], /^[0-9a-f]{16}$/); assert.equal(locks[0][1], getNextPacificMidnight());
+    assert.ok(!JSON.stringify(locks).includes("key"));
+    const restarted = environment(); restarted.dataStore.values.set(QUOTA_STORE_KEY, e.dataStore.values.get(QUOTA_STORE_KEY));
+    await restarted.load("api/backoff.ts").loadDailyLocks();
     await assert.rejects(restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => { calls++; }), /Daily quota/); assert.equal(calls, 1);
     t.mock.timers.tick(getNextPacificMidnight() - Date.now());
     assert.equal(await restarted.load("api/backoff.ts").withRequestBackoff(scope, async () => "reset"), "reset");

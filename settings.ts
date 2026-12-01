@@ -20,10 +20,6 @@ export interface ChannelConfig {
 }
 
 /** Persisted daily-quota lock, keyed by a fingerprint of engine, key, model and endpoint. */
-export interface GeminiQuotaLockState {
-    rpdUntil?: number;
-}
-
 export const settings = definePluginSettings({
     ui_githubLink: {
         type: OptionType.COMPONENT,
@@ -96,10 +92,6 @@ export const settings = definePluginSettings({
     openaiModel: {
         type: OptionType.CUSTOM,
         default: "gpt-5.6-luna",
-    },
-    geminiQuotaLocks: {
-        type: OptionType.CUSTOM,
-        default: {} as Record<string, GeminiQuotaLockState>,
     },
 
     header_management: {

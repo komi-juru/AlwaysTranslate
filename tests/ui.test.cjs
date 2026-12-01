@@ -61,19 +61,24 @@ test("cancellation and unchanged translations show no retry error; late failures
     runner.unmount();
 });
 
-test("channel manager expands groups and channel details", () => {
+test("channel manager groups channels in expandable sections with per-channel details", () => {
  const e=environment({channelList:[{id:'123456789012345678',lang:'ja'},{id:'223456789012345678',lang:'en'}]});
- for(const [key,name]of [['@components/Button','Button'],['@components/Divider','Divider'],['@components/Heading','Heading'],['@components/Text','Text']])e.mocks[key]={[name]:name};
- e.mocks['react/jsx-runtime']={jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
+ for(const [key,name]of [['@components/Button','Button'],['@components/Paragraph','Paragraph']])e.mocks[key]={[name]:name};
+ e.mocks['shared/ui.ts']={cl:name=>name,Expandable:'Expandable',FieldLabel:'FieldLabel',Section:'Section'};
+ e.mocks['react/jsx-runtime']={jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'};
  e.mocks['utils/toast.ts']={showTranslationToast(){}};Object.assign(e.mocks['settings.ts'],{addChannel(){},updateChannel(){},removeChannel(){}});e.mocks['settings.ts'].settings.use=()=>e.store;
- const slots=[];let cursor=0;
- Object.assign(e.mocks['@webpack/common'],{useState:initial=>{const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],value=>slots[i]=typeof value==='function'?value(slots[i]):value];},useEffect(){},useStateFromStores:(_,fn)=>fn(),SelectedChannelStore:{getChannelId:()=> '123456789012345678'},ChannelStore:{getChannel:id=>id.startsWith('1')?{name:'general',guild_id:'guild'}:{name:'Alice'},getSortedPrivateChannels:()=>[],getMutableGuildChannelsForGuild:()=>({})},GuildStore:{getGuild:()=>({name:'Test server'}),getGuilds:()=>({})},UserStore:{},TextInput:'TextInput',SearchableSelect:'Select'});
- const {ChannelManager}=e.load('components/ChannelManager.tsx'),render=()=>{cursor=0;return ChannelManager();};
+ Object.assign(e.mocks['@webpack/common'],{useState:initial=>[initial,()=>{}],useEffect(){},useStateFromStores:(_,fn)=>fn(),SelectedChannelStore:{getChannelId:()=> '123456789012345678'},ChannelStore:{getChannel:id=>id.startsWith('1')?{name:'general',guild_id:'guild'}:{name:'Alice'},getSortedPrivateChannels:()=>[],getMutableGuildChannelsForGuild:()=>({})},GuildStore:{getGuild:()=>({name:'Test server'}),getGuilds:()=>({})},UserStore:{},TextInput:'TextInput',SearchableSelect:'Select'});
+ const {ChannelManager}=e.load('components/ChannelManager.tsx');
  const nodes=value=>!value||typeof value!=='object'?[]:Array.isArray(value)?value.flatMap(nodes):[value,...nodes(value.props?.children)];
- let tree=render();assert.equal(nodes(tree).filter(n=>n.type==='details').length,2);
- nodes(tree).find(n=>n.type==='details'&&n.props.children[0].props.children[0]==='Test server').props.onToggle({currentTarget:{open:true}});tree=render();
- nodes(tree).find(n=>n.props?.id==='bat-channel-123456789012345678').props.onToggle({currentTarget:{open:true}});tree=render();
- assert.ok(nodes(tree).some(n=>n.props?.id==='bat-channel-123456789012345678'));assert.ok(nodes(tree).some(n=>n.props?.children==='Translation engine'));
+ const text=node=>nodes(node).flatMap(n=>[n.props?.children].flat()).filter(c=>typeof c==='string'||typeof c==='number').join('');
+ const groups=nodes(ChannelManager()).filter(n=>n.type==='Expandable'&&nodes(n.props.children).some(c=>c.type==='Expandable'));
+ assert.equal(groups.length,2);
+ const server=groups.find(g=>text(g.props.header).includes('Test server'));
+ const channels=nodes(server.props.children).filter(n=>n.type==='Expandable');
+ assert.equal(channels.length,1);assert.ok(text(channels[0].props.header).includes('#general'));
+ const detail=nodes(channels[0].props.children);
+ assert.ok(detail.some(n=>n.type==='FieldLabel'&&n.props.children==='Translation engine'));
+ assert.ok(detail.some(n=>n.type==='Button'&&n.props.children==='Remove'));
 });
 
 test("channel retry events retry failures only and ignore other channels and successful messages", async () => {

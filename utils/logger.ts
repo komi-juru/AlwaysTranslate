@@ -4,26 +4,20 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-const PREFIX = "[AlwaysTranslate]";
+import { Logger as VencordLogger } from "@utils/Logger";
 
+const logger = new VencordLogger("AlwaysTranslate");
+const extra = (error: unknown) => error === undefined ? [] : [error];
+
+/** Vencord's logger with a context tag in front of each message. */
 export const Logger = {
     info(context: string, message: string, ...args: unknown[]) {
-        console.log(`${PREFIX} [${context}]`, message, ...args);
+        logger.info(`[${context}] ${message}`, ...args);
     },
-
     warn(context: string, message: string, error?: unknown) {
-        if (error) {
-            console.warn(`${PREFIX} [${context}]`, message, error);
-        } else {
-            console.warn(`${PREFIX} [${context}]`, message);
-        }
+        logger.warn(`[${context}] ${message}`, ...extra(error));
     },
-
     error(context: string, message: string, error?: unknown) {
-        if (error) {
-            console.error(`${PREFIX} [${context}]`, message, error);
-        } else {
-            console.error(`${PREFIX} [${context}]`, message);
-        }
+        logger.error(`[${context}] ${message}`, ...extra(error));
     }
 };

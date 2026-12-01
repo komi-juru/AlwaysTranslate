@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { settings } from "../settings";
+import * as DataStore from "@api/DataStore";
+
 import { fingerprint as hashScope } from "../utils/hash";
 
 /**
@@ -35,27 +36,42 @@ export interface BackoffDetails {
 
 const states = new Map<string, BackoffState>();
 
-export function clearBackoff() {
-    states.clear();
-    settings.store.geminiQuotaLocks = {};
+// ─── Daily quota (kept in DataStore so a restart does not hammer an exhausted key) ───
+
+/** Scope fingerprint → time the daily quota resets. */
+export const QUOTA_STORE_KEY = "AlwaysTranslate_quotaLocks";
+let dailyLocks: Record<string, number> = {};
+
+/** Loads daily quota locks saved by an earlier session. Call once when the plugin starts. */
+export async function loadDailyLocks() {
+    const saved = await DataStore.get<Record<string, number>>(QUOTA_STORE_KEY).catch(() => undefined);
+    const now = Date.now();
+    for (const [key, until] of Object.entries(saved ?? {})) {
+        if (typeof until === "number" && until > now) dailyLocks[key] = Math.max(dailyLocks[key] ?? 0, until);
+    }
 }
 
-// ─── Daily quota (persisted so a restart does not hammer an exhausted key) ───
+function saveDailyLocks() {
+    void DataStore.set(QUOTA_STORE_KEY, dailyLocks).catch(() => {});
+}
+
+export function clearBackoff() {
+    states.clear();
+    dailyLocks = {};
+    saveDailyLocks();
+}
 
 function persistedDailyLock(fingerprint: string): number {
-    const until = settings.store.geminiQuotaLocks?.[fingerprint]?.rpdUntil;
+    const until = dailyLocks[fingerprint];
     return typeof until === "number" && until > Date.now() ? until : 0;
 }
 
 function persistDailyLock(fingerprint: string, until: number) {
     const now = Date.now();
-    const locks: Record<string, { rpdUntil?: number }> = {};
-    // Rewriting drops expired locks and entries from older versions that were keyed by the raw API key.
-    for (const [key, value] of Object.entries(settings.store.geminiQuotaLocks ?? {})) {
-        if (/^[0-9a-f]{16}$/.test(key) && (value?.rpdUntil ?? 0) > now) locks[key] = { rpdUntil: value.rpdUntil };
-    }
-    locks[fingerprint] = { rpdUntil: until };
-    settings.store.geminiQuotaLocks = locks;
+    // Expired locks are dropped whenever a new one is written.
+    dailyLocks = Object.fromEntries(Object.entries(dailyLocks).filter(([, value]) => value > now));
+    dailyLocks[fingerprint] = until;
+    saveDailyLocks();
 }
 
 function getTimeZoneOffsetMinutes(date: Date, timeZone: string) {

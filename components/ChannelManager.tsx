@@ -5,9 +5,7 @@
  */
 
 import { Button } from "@components/Button";
-import { Divider } from "@components/Divider";
-import { Heading as FormTitle } from "@components/Heading";
-import { Text as FormText } from "@components/Text";
+import { Paragraph } from "@components/Paragraph";
 import { ChannelStore, GuildStore, SearchableSelect, TextInput, UserStore, useState, useStateFromStores } from "@webpack/common";
 
 import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "../constants";
@@ -17,6 +15,7 @@ import {
     settings,
     updateChannel,
 } from "../settings";
+import { cl, Expandable, FieldLabel, Section } from "../shared/ui";
 import { Logger } from "../utils/logger";
 import { showTranslationToast } from "../utils/toast";
 
@@ -29,9 +28,7 @@ export interface PartialChannel {
 }
 
 export function ChannelManager() {
-    const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
     const [selectedChannel, setSelectedChannel] = useState<string | undefined>();
-    const [expandedChannels, setExpandedChannels] = useState<string[]>([]);
     const { channelList: channels = [], translationMode = "global", translationEngine = "gemini" } = settings.use(["channelList", "translationMode", "translationEngine"]);
 
     const activeChannels = [...channels];
@@ -157,24 +154,17 @@ export function ChannelManager() {
     });
 
     return (
-        <section style={{ marginTop: 16 }}>
-            <FormTitle>
-                {translationMode === "global" ? "Channel-specific settings" : "Selected channels"}
-            </FormTitle>
-            <FormText>
+        <Section
+            title={translationMode === "global" ? "Channel-specific settings" : "Selected channels"}
+            description={<>
                 {translationMode === "global"
                     ? "Set an engine, language and prompts per channel."
                     : "Only listed channels are translated automatically."}
                 <br />
                 Channel language: their language. Auto uses the latest message from another person for outgoing translation.
-            </FormText>
-
-            <Divider style={{ marginTop: "16px", marginBottom: "16px" }} />
-
-            <div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                        <div style={{ flex: "1 1 200px" }}>
+            </>}
+        >
+            <div className={cl("section")}>
                             <SearchableSelect
                                 options={channelOptions}
                                 value={selectedChannel}
@@ -186,58 +176,47 @@ export function ChannelManager() {
                                 closeOnSelect={true}
                                 maxVisibleItems={8}
                             />
-                        </div>
-                    </div>
-
-                </div>
             </div>
 
-            <Divider style={{ marginTop: "16px", marginBottom: "16px" }} />
-
-            {!activeChannels.length && <FormText>No channels added.</FormText>}
-            {sortedGroups.map(([guildId, group]) => {
-                return <details key={guildId} className="bat-channel-group" open={expandedGroups.includes(guildId)}
-                    onToggle={event => {
-                        const { open } = event.currentTarget;
-                        setExpandedGroups(ids => open ? ids.includes(guildId) ? ids : [...ids, guildId] : ids.filter(id => id !== guildId));
-                    }}>
-                    <summary>{group.guildName} · {group.channels.length}</summary>
-                    {(expandedGroups.includes(guildId)) && group.channels.map(ch => {
-                        const engine = !ch.engine || ch.engine === "default" ? translationEngine : ch.engine;
-                        const engineName = GLOBAL_ENGINE_OPTIONS.find(option => option.value === engine)?.label ?? engine;
-                        const language = LANGUAGES.find(option => option.value === (ch.lang ?? "auto"))?.label ?? ch.lang;
-                        return <details key={ch.id} id={"bat-channel-" + ch.id} className="bat-channel-entry" open={expandedChannels.includes(ch.id)}
-                            onToggle={event => {
-                                const { open } = event.currentTarget;
-                                setExpandedChannels(ids => open ? ids.includes(ch.id) ? ids : [...ids, ch.id] : ids.filter(id => id !== ch.id));
-                            }}>
-                            <summary title={getChannelName(ch.id) + " · " + engineName + " · " + language}>
-                                {getChannelName(ch.id)} · {engineName} · {language}
-                            </summary>
-                            {expandedChannels.includes(ch.id) && <div className="bat-channel-detail">
-                                <div className="bat-channel-controls">
-                                    <div><div className="bat-settings-field-label">Translation engine</div>
-                                        <SearchableSelect value={ch.engine ?? "default"} options={engineOpts}
-                                            onChange={(value: string) => updateChannel(ch.id, { engine: value === "default" ? undefined : value })} />
+            {!activeChannels.length && <Paragraph className={cl("muted")}>No channels added.</Paragraph>}
+            {sortedGroups.map(([guildId, group]) => (
+                <Expandable key={guildId} header={<>{group.guildName} <span className={cl("muted")}>· {group.channels.length}</span></>}>
+                    <div className={cl("stack")}>
+                        {group.channels.map(ch => {
+                            const engine = !ch.engine || ch.engine === "default" ? translationEngine : ch.engine;
+                            const engineName = GLOBAL_ENGINE_OPTIONS.find(option => option.value === engine)?.label ?? engine;
+                            const language = LANGUAGES.find(option => option.value === (ch.lang ?? "auto"))?.label ?? ch.lang;
+                            return (
+                                <Expandable key={ch.id} header={<span title={`${getChannelName(ch.id)} · ${engineName} · ${language}`}>
+                                    {getChannelName(ch.id)} <span className={cl("muted")}>· {engineName} · {language}</span>
+                                </span>}>
+                                    <div className="bat-channel-detail">
+                                        <div className="bat-channel-controls">
+                                            <div>
+                                                <FieldLabel>Translation engine</FieldLabel>
+                                                <SearchableSelect value={ch.engine ?? "default"} options={engineOpts}
+                                                    onChange={(value: string) => updateChannel(ch.id, { engine: value === "default" ? undefined : value })} />
+                                            </div>
+                                            <div>
+                                                <FieldLabel>Channel language</FieldLabel>
+                                                <SearchableSelect value={ch.lang ?? "auto"} options={[...LANGUAGES]}
+                                                    onChange={(value: string) => updateChannel(ch.id, { lang: value })} />
+                                            </div>
+                                        </div>
+                                        <FieldLabel>Incoming prompt</FieldLabel>
+                                        <TextInput value={ch.aiCustomPrompt ?? ""} onChange={(value: string) => updateChannel(ch.id, { aiCustomPrompt: value || undefined })} />
+                                        <FieldLabel>Outgoing prompt</FieldLabel>
+                                        <TextInput value={ch.outgoingCustomPrompt ?? ""} onChange={(value: string) => updateChannel(ch.id, { outgoingCustomPrompt: value || undefined })} />
+                                        <div>
+                                            <Button size="small" variant="dangerPrimary" onClick={() => removeCh(ch.id)}>Remove</Button>
+                                        </div>
                                     </div>
-                                    <div><div className="bat-settings-field-label">Channel language</div>
-                                        <SearchableSelect value={ch.lang ?? "auto"} options={[...LANGUAGES]}
-                                            onChange={(value: string) => updateChannel(ch.id, { lang: value })} />
-                                    </div>
-                                </div>
-                                <div className="bat-settings-field-label">Incoming prompt</div>
-                                <TextInput value={ch.aiCustomPrompt ?? ""} onChange={(value: string) => updateChannel(ch.id, { aiCustomPrompt: value || undefined })} />
-                                <div className="bat-settings-field-label">Outgoing prompt</div>
-                                <TextInput value={ch.outgoingCustomPrompt ?? ""} onChange={(value: string) => updateChannel(ch.id, { outgoingCustomPrompt: value || undefined })} />
-                                <Button size="small" variant="dangerPrimary" onClick={() => {
-                                    removeCh(ch.id);
-                                    setExpandedChannels(ids => ids.filter(id => id !== ch.id));
-                                }}>Remove</Button>
-                            </div>}
-                        </details>;
-                    })}
-                </details>;
-            })}
-        </section>
+                                </Expandable>
+                            );
+                        })}
+                    </div>
+                </Expandable>
+            ))}
+        </Section>
     );
 }

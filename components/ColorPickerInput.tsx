@@ -4,11 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { Heading as FormTitle } from "@components/Heading";
-import { Text as FormText } from "@components/Text";
 import { ColorPicker } from "@webpack/common";
 
 import { settings } from "../settings";
+import { Section } from "../shared/ui";
 
 export function ColorPickerInput() {
     const { translationColor } = settings.use(["translationColor"]);
@@ -26,16 +25,12 @@ export function ColorPickerInput() {
     };
 
     return (
-        <section style={{ marginBottom: "20px" }}>
-            <FormTitle>Translation Color</FormTitle>
-            <FormText style={{ marginBottom: "8px" }}>
-                Pick the text color for translated messages
-            </FormText>
+        <Section title="Translation Color" description="Pick the text color for translated messages.">
             <ColorPicker
                 suggestedColors={["#9aff99", "#ffffff", "#ff0000", "#ffff00", "#00ffff", "#ff00ff"]}
                 color={numColor}
                 onChange={handleChange}
             />
-        </section>
+        </Section>
     );
 }
