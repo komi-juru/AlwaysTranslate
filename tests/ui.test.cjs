@@ -64,7 +64,7 @@ test("cancellation and unchanged translations show no retry error; late failures
 test("channel manager groups channels in expandable sections with per-channel details", () => {
  const e=environment({channelList:[{id:'123456789012345678',lang:'ja'},{id:'223456789012345678',lang:'en'}]});
  for(const [key,name]of [['@components/Button','Button'],['@components/Paragraph','Paragraph']])e.mocks[key]={[name]:name};
- e.mocks['shared/ui.ts']={cl:name=>name,Expandable:'Expandable',FieldLabel:'FieldLabel',Section:'Section'};
+ e.mocks['components/ui.ts']={cl:name=>name,Expandable:'Expandable',FieldLabel:'FieldLabel',Section:'Section'};
  e.mocks['react/jsx-runtime']={jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'};
  e.mocks['utils/toast.ts']={showTranslationToast(){}};Object.assign(e.mocks['settings.ts'],{addChannel(){},updateChannel(){},removeChannel(){}});e.mocks['settings.ts'].settings.use=()=>e.store;
  Object.assign(e.mocks['@webpack/common'],{useState:initial=>[initial,()=>{}],useEffect(){},useStateFromStores:(_,fn)=>fn(),SelectedChannelStore:{getChannelId:()=> '123456789012345678'},ChannelStore:{getChannel:id=>id.startsWith('1')?{name:'general',guild_id:'guild'}:{name:'Alice'},getSortedPrivateChannels:()=>[],getMutableGuildChannelsForGuild:()=>({})},GuildStore:{getGuild:()=>({name:'Test server'}),getGuilds:()=>({})},UserStore:{},TextInput:'TextInput',SearchableSelect:'Select'});

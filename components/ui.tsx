@@ -4,10 +4,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Shared by komi-juru's plugins (AlwaysTranslate, ChatSummaries). Keep this file identical in both.
-
-import "./ui.css";
-
 import { Button } from "@components/Button";
 import { Card } from "@components/Card";
 import { Heading } from "@components/Heading";
@@ -17,7 +13,7 @@ import { classNameFactory } from "@utils/css";
 import { Clickable, showToast, TextInput, useEffect, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-export const cl = classNameFactory("vc-komi-");
+export const cl = classNameFactory("bat-");
 
 /** Discord's own toast. Without a variant it is a plain message. */
 export function toast(text: string, variant?: "success" | "critical") {

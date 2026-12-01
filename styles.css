@@ -72,3 +72,22 @@ body.bat-translating-active * {
 }
 
 .bat-channel-detail { display: flex; flex-direction: column; gap: 6px; }
+
+/* Settings and dashboard building blocks (components/ui.tsx) */
+.bat-section { margin-bottom: 20px; }
+.bat-section-title { margin-bottom: 4px; }
+.bat-section-description { margin-bottom: 8px; color: var(--text-muted); }
+.bat-label { margin: 12px 0 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); }
+.bat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bat-grow { flex: 1 1 180px; min-width: 0; }
+.bat-stack { display: flex; flex-direction: column; gap: 8px; }
+.bat-error { margin-top: 8px; color: var(--text-feedback-critical); }
+.bat-success { margin-top: 8px; color: var(--status-positive); }
+.bat-muted { color: var(--text-muted); }
+.bat-switch { margin-bottom: 16px; }
+.bat-expandable { margin-bottom: 8px; color: var(--text-default); }
+.bat-expandable-header { display: flex; align-items: center; gap: 8px; margin: 4px; padding: 0.75em 1em; border-radius: var(--radius-xs); cursor: pointer; }
+.bat-expandable[data-expanded="true"] > .bat-expandable-header { background: var(--card-secondary-bg); }
+.bat-expandable-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bat-expandable-icon { flex-shrink: 0; }
+.bat-expandable-content { padding: 0.5em 1em 1em; }

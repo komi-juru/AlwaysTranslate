@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { toast } from "../shared/ui";
+import { toast } from "../components/ui";
 
 export function showTranslationToast(text: string, variant: "critical" | "success" = "critical") {
     toast(text, variant);

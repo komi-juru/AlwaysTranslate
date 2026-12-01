@@ -11,7 +11,7 @@ import { requestChat } from "../api/chatRequest";
 import { translateBatchWithGemini } from "../api/gemini";
 import { CHAT_PROVIDERS, type Provider, PROVIDER_NAMES, providerOf } from "../api/providers";
 import { settings } from "../settings";
-import { ApiKeyField, ChoiceButtons, Expandable, FieldLabel } from "../shared/ui";
+import { ApiKeyField, ChoiceButtons, Expandable, FieldLabel } from "./ui";
 
 const PROVIDERS: Provider[] = ["gemini", "deepseek", "openai"];
 const DEFAULT_MODELS: Record<Provider, string> = {

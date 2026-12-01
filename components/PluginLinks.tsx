@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Shared by komi-juru's plugins (AlwaysTranslate, ChatSummaries). Keep this file identical in both.
-
 import { Settings } from "@api/Settings";
 import { FavoriteButton, GithubButton, WebsiteButton } from "@components/settings/tabs/plugins/PluginModalButtons";
 import { ReactDOM, useEffect, useRef, useState } from "@webpack/common";

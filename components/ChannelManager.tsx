@@ -15,9 +15,9 @@ import {
     settings,
     updateChannel,
 } from "../settings";
-import { cl, Expandable, FieldLabel, Section } from "../shared/ui";
 import { Logger } from "../utils/logger";
 import { showTranslationToast } from "../utils/toast";
+import { cl, Expandable, FieldLabel, Section } from "./ui";
 
 export interface PartialChannel {
     id: string;

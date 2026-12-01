@@ -19,9 +19,9 @@ import { ChannelManager } from "./components/ChannelManager";
 import { ClearCacheButton } from "./components/ClearCacheButton";
 import { ColorPickerInput } from "./components/ColorPickerInput";
 import { TranslateHeaderButton } from "./components/HeaderBarIcon";
+import { PluginLinks } from "./components/PluginLinks";
 import { TranslationAccessory } from "./components/TranslationAccessory";
 import { normalizeTranslationEngines, settings } from "./settings";
-import { PluginLinks } from "./shared/PluginLinks";
 import { TranslationCache } from "./utils/cache";
 
 

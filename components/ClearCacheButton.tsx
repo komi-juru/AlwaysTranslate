@@ -9,9 +9,9 @@ import { useState } from "@webpack/common";
 
 import { clearBackoff } from "../api/backoff";
 import { settings } from "../settings";
-import { Section } from "../shared/ui";
 import { TranslationCache } from "../utils/cache";
 import { showTranslationToast } from "../utils/toast";
+import { Section } from "./ui";
 
 export function ClearCacheButton() {
     const [count, setCount] = useState(() => TranslationCache.getInstance().getTotalCount());
