@@ -6,7 +6,7 @@
 
 import { IpcMainInvokeEvent } from "electron";
 
-import { TRANSLATION_TIMEOUT_MS } from "./api/errors";
+import { CANCEL_MESSAGE, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./api/errors";
 
 const requests = new Map<string, AbortController>();
 const MAX_PAYLOAD_LENGTH = 4 * 1024 * 1024;
@@ -37,8 +37,8 @@ async function translationFetch(event: IpcMainInvokeEvent, requestId: string, ur
     try {
         const res = await fetch(url, { ...init, signal: controller.signal });
         return { ok: res.ok, status: res.status, data: await res.text(), retryAfter: res.headers?.get("retry-after") ?? null };
-    } catch (e) {
-        return { ok: false, status: -1, data: timedOut ? "Translation timed out (60s)" : controller.signal.aborted ? "Translation cancelled" : "Network connection failed", retryAfter: null };
+    } catch {
+        return { ok: false, status: -1, data: timedOut ? TIMEOUT_MESSAGE : controller.signal.aborted ? CANCEL_MESSAGE : "Network connection failed", retryAfter: null };
     } finally {
         clearTimeout(timer);
         requests.delete(key);

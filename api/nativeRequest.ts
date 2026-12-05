@@ -6,11 +6,14 @@
 
 import { PluginNative } from "@utils/types";
 
-import { TRANSLATION_TIMEOUT_MS } from "./errors";
+import { CANCEL_MESSAGE, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
 
 const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
 
-/** Forward renderer cancellation through IPC to the actual HTTP request. */
+/**
+ * Runs a request in the main process and forwards cancellation to it. The main process enforces the timeout on
+ * the HTTP request itself; this timer only guards against the IPC call itself never answering.
+ */
 export async function nativeRequest<T>(request: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     const id = crypto.randomUUID();
@@ -18,12 +21,12 @@ export async function nativeRequest<T>(request: (id: string) => Promise<T>, sign
     const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
     const abort = () => {
         void Native.batCancelRequest(id).catch(() => {});
-        rejectAbort(new Error("Translation cancelled"));
+        rejectAbort(new Error(CANCEL_MESSAGE));
     };
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => {
         void Native.batCancelRequest(id).catch(() => {});
-        rejectAbort(new Error("Translation timed out (60s)"));
+        rejectAbort(new Error(TIMEOUT_MESSAGE));
     }, TRANSLATION_TIMEOUT_MS);
     try {
         const result = await Promise.race([request(id), aborted]);

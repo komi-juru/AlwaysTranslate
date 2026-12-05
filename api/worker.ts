@@ -8,7 +8,7 @@ import { BATCH_DEBOUNCE_MS } from "../constants";
 import { batchTranslationTasks } from "../utils/batching";
 import { Logger } from "../utils/logger";
 import { translateBatchWithChat } from "./chat";
-import { TRANSLATION_TIMEOUT_MS } from "./errors";
+import { TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
 import { translateBatchWithGemini } from "./gemini";
 import { reportTranslationError, showApiToast } from "./notify";
 import { providerOf } from "./providers";
@@ -19,9 +19,9 @@ function limitTask(task: TranslationTask, expire: () => void, fail: (error: Erro
     let settled = false;
     const timer = setTimeout(() => {
         if (settled) return;
-        task.reject!(new Error("Translation timed out (60s)"));
+        task.reject!(new Error(TIMEOUT_MESSAGE));
         expire();
-        showApiToast(task.engine, "Translation timed out (60s)");
+        showApiToast(task.engine, TIMEOUT_MESSAGE);
     }, TRANSLATION_TIMEOUT_MS);
     task.resolve = result => {
         if (settled) return;

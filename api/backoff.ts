@@ -7,6 +7,7 @@
 import * as DataStore from "@api/DataStore";
 
 import { fingerprint as hashScope } from "../utils/hash";
+import { errorInfo } from "./errors";
 
 /**
  * The single place that decides when an API may be called again.
@@ -29,9 +30,12 @@ interface BackoffState {
     daily?: boolean;
 }
 
-export interface BackoffDetails {
-    backoffUntil: number;
-    backoffReason: string;
+/** Thrown instead of calling an API that is paused; says why and until when. */
+export class PausedError extends Error {
+    constructor(message: string, readonly backoffUntil: number, readonly backoffReason: string) {
+        super(message);
+        this.name = "PausedError";
+    }
 }
 
 const states = new Map<string, BackoffState>();
@@ -110,7 +114,7 @@ function pausedError(state: BackoffState) {
     const message = state.probing ? "API recovery check in progress. Try again shortly."
         : state.daily ? `${state.reason} ${describeReset(state.until)}`
             : `${state.reason} Try again in ${formatWait(state.until - Date.now())}.`;
-    return Object.assign(new Error(message), { backoffUntil: state.until, backoffReason: state.reason } satisfies BackoffDetails);
+    return new PausedError(message, state.until, state.reason);
 }
 
 // ─── Request wrapper ───
@@ -135,15 +139,15 @@ export async function withRequestBackoff<T>(scope: RequestScope, request: () => 
         if (states.get(key) === previous) states.delete(key);
         return result;
     } catch (error) {
-        const details = error as { status?: number; retryAfterMs?: number; message?: string; name?: string; dailyQuota?: boolean } | null;
-        const message = details?.message ?? "";
-        const status = details?.status ?? 0;
-        const cancelled = details?.name === "AbortError" || /cancelled|canceled/i.test(message);
+        const details = errorInfo(error);
+        const { message } = details;
+        const status = details.status ?? 0;
+        const cancelled = details.name === "AbortError" || /cancelled|canceled/i.test(message);
         const rateLimited = status === 429;
         const temporary = status === -1 || status >= 500 || /network|fetch failed|timed out/i.test(message);
         const configuration = [400, 401, 402, 403, 404, 422].includes(status);
 
-        if (!cancelled && details?.dailyQuota) {
+        if (!cancelled && details.dailyQuota) {
             const until = getNextPacificMidnight();
             states.delete(key);
             states.set(key, { until, failures: 1, probing: false, reason: "Daily quota reached.", daily: true });
@@ -153,7 +157,7 @@ export async function withRequestBackoff<T>(scope: RequestScope, request: () => 
             const delay = configuration ? 60_000 : Math.min(rateLimited ? 120_000 : 30_000,
                 (rateLimited ? 10_000 : 2_000) * 2 ** Math.min(failures - 1, 6));
             states.delete(key);
-            states.set(key, { until: Date.now() + Math.max(delay, details?.retryAfterMs ?? 0), failures, probing: false, reason: message || "API unavailable." });
+            states.set(key, { until: Date.now() + Math.max(delay, details.retryAfterMs), failures, probing: false, reason: message || "API unavailable." });
         } else if (previous && states.get(key) === previous) {
             if (cancelled) previous.probing = false;
             else states.delete(key);

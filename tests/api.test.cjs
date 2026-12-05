@@ -187,7 +187,7 @@ test("Gemini 429 details become a daily quota flag or a retry delay", async () =
     kind = "daily"; const daily = await fetchGeminiAPI({}, "model-a", "key").catch(error => error);
     assert.equal(daily.dailyQuota, true); assert.match(daily.message, /Daily quota/);
     kind = "minute"; const minute = await fetchGeminiAPI({}, "model-b", "key").catch(error => error);
-    assert.equal(minute.dailyQuota, undefined); assert.equal(minute.retryAfterMs, 37000);
+    assert.equal(minute.dailyQuota, false); assert.equal(minute.retryAfterMs, 37000);
 });
 
 test("paused-request toasts appear once per pause instead of once per failed batch", () => {

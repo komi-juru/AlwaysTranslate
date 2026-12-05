@@ -5,8 +5,7 @@
  */
 
 import { showTranslationToast } from "../utils/toast";
-import type { BackoffDetails } from "./backoff";
-import { describeApiError } from "./errors";
+import { describeApiError, errorInfo } from "./errors";
 import { PROVIDER_NAMES, providerOf } from "./providers";
 
 const recentToasts = new Map<string, number>();
@@ -26,15 +25,15 @@ export function showApiToast(engine: string, message: string, cooldown = TOAST_D
 
 /** User-facing text for any translation error, keeping the wait time of paused requests. */
 export function describeTranslationError(error: unknown): string {
-    const details = error as Partial<BackoffDetails> & { status?: number; code?: string; message?: string } | null;
-    if (details?.backoffUntil) return details.message ?? "Translation paused";
-    return describeApiError(details?.status ?? null, details?.code ?? null, details?.message ?? String(error));
+    const details = errorInfo(error);
+    if (details.backoffUntil) return details.message || "Translation paused";
+    return describeApiError(details.status, details.code, details.message);
 }
 
 export function reportTranslationError(engine: string, error: unknown) {
-    const details = error as Partial<BackoffDetails> | null;
+    const details = errorInfo(error);
     const message = describeTranslationError(error);
-    if (details?.backoffUntil && details.backoffReason) {
+    if (details.backoffUntil && details.backoffReason) {
         // While requests are paused every batch fails fast; announce the pause once instead of on every batch.
         const cooldown = Math.min(MAX_PAUSE_TOAST_COOLDOWN_MS, Math.max(TOAST_DEDUP_WINDOW_MS, details.backoffUntil - Date.now()));
         showApiToast(engine, message, cooldown, engine + ":paused:" + details.backoffReason);
