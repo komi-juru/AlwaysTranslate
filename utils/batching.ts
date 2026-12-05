@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { GEMINI_BATCH_SIZE, MAX_TRANSLATION_CHARS } from "../constants";
+import { MAX_BATCH_MESSAGES, MAX_TRANSLATION_CHARS } from "../constants";
 
 export function splitTranslationText(text: string, limit = MAX_TRANSLATION_CHARS): { text: string; separator: string }[] {
     const parts: { text: string; separator: string }[] = [];
@@ -35,7 +35,7 @@ export function splitTranslationText(text: string, limit = MAX_TRANSLATION_CHARS
     return parts;
 }
 
-export function batchTranslationTasks<T extends { text: string }>(tasks: T[], maxCharacters = MAX_TRANSLATION_CHARS, maxMessages = GEMINI_BATCH_SIZE): T[][] {
+export function batchTranslationTasks<T extends { text: string }>(tasks: T[], maxCharacters = MAX_TRANSLATION_CHARS, maxMessages = MAX_BATCH_MESSAGES): T[][] {
     const batches: T[][] = [];
     let batch: T[] = [], characters = 0;
     for (const task of tasks) {

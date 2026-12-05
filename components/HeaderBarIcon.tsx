@@ -9,10 +9,11 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { openPluginModal } from "@components/settings";
 import { findComponentByCodeLazy } from "@webpack";
 import { Menu, Popout, SelectedChannelStore, useRef, useStateFromStores } from "@webpack/common";
-import type { SVGProps } from "react";
+import type { ComponentType, SVGProps } from "react";
 
+import { type Provider, providerOf } from "../api/providers";
 import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "../constants";
-import { addChannel, settings, updateChannel } from "../settings";
+import { addChannel, effectiveEngine, settings, updateChannel } from "../settings";
 import { DeepSeekIcon, GeminiIcon, OpenAIIcon } from "./Icons";
 
 const HeaderBarIconNative = findComponentByCodeLazy(
@@ -20,7 +21,7 @@ const HeaderBarIconNative = findComponentByCodeLazy(
     'position:"bottom"'
 );
 
-export function TranslateIcon(props: SVGProps<SVGSVGElement>) {
+function TranslateIcon(props: SVGProps<SVGSVGElement>) {
     return (
         <svg aria-hidden="true" role="img" viewBox="0 0 24 24" width={18} height={18} fill="currentColor" {...props}>
             <path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z" />
@@ -33,11 +34,13 @@ const SCOPE_OPTIONS = [
     { label: "Selected channels only", value: "whitelist" },
 ] as const;
 
+const PROVIDER_ICONS: Record<Provider, ComponentType<SVGProps<SVGSVGElement>>> = { gemini: GeminiIcon, deepseek: DeepSeekIcon, openai: OpenAIIcon };
+
+/** The active engine's logo, or the generic translate icon when translation is off here. */
 function EngineIcon({ engine }: { engine: string | null; }) {
-    if (engine?.startsWith("gemini")) return <GeminiIcon />;
-    if (engine?.startsWith("deepseek")) return <DeepSeekIcon />;
-    if (engine?.startsWith("openai")) return <OpenAIIcon />;
-    return <TranslateIcon />;
+    const provider = providerOf(engine ?? undefined);
+    const Icon = provider ? PROVIDER_ICONS[provider] : TranslateIcon;
+    return <Icon />;
 }
 
 export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeaderButton() {
@@ -55,18 +58,12 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
         translationMode = "global"
     } = settings.use(["channelList", "translationEngine", "translateOutgoing", "hideOriginal", "translationMode"]);
 
-
     const channelConfig = channelList.find(c => c.id === channelId);
     const isChannelListed = !!channelConfig;
+    const activeEngine = effectiveEngine(channelConfig);
+    const isActive = activeEngine !== "disable" && (translationMode === "global" || isChannelListed);
 
-    const effectiveEngine = isChannelListed && channelConfig?.engine && channelConfig.engine !== "default"
-        ? channelConfig.engine
-        : translationEngine;
-
-
-    const isActive = effectiveEngine !== "disable" && (translationMode === "global" || isChannelListed);
-
-    const iconEngine = isActive ? effectiveEngine : null;
+    const iconEngine = isActive ? activeEngine : null;
 
     const renderMenu = (closePopout: () => void) => {
         if (!channelId) return null;
@@ -76,7 +73,7 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
         return (
             <Menu.Menu navId="bat-translate-menu" onClose={closePopout} aria-label="AlwaysTranslate settings">
                 <Menu.MenuGroup label="This channel">
-                    <Menu.MenuItem id="bat-engine" label={`Automatic translation: ${isActive ? engineLabel(effectiveEngine) : "Off"}`}
+                    <Menu.MenuItem id="bat-engine" label={`Automatic translation: ${isActive ? engineLabel(activeEngine) : "Off"}`}
                         subtext={!isChannelListed && translationMode !== "global" ? "Select an engine to enable." : "Off preserves channel settings."}>
                         {CHANNEL_ENGINE_OPTIONS.map(opt => (
                             <Menu.MenuRadioItem key={opt.value} id={`bat-engine-${opt.value}`} group="bat-auto-engine"

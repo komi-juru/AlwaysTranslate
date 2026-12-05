@@ -88,7 +88,7 @@ function outgoingEnvironment() {
         } }
     });
     e.mocks["api/translate.ts"] = { safeTranslate: (...args) => { calls++; requests.push(args); return pending.promise; } };
-    e.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
+    e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
     e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing() {} }) } };
     const handler = e.load("api/outgoing.ts");
     return { ...e, ...handler, pending, actions, requests, notices, get draft() { return draft; }, get calls() { return calls; },

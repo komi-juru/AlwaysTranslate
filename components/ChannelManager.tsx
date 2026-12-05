@@ -17,7 +17,7 @@ import {
     updateChannel
 } from "../settings";
 import { Logger } from "../utils/logger";
-import { showTranslationToast } from "../utils/toast";
+import { toast } from "../utils/toast";
 import { cl, Expandable, FieldLabel, Section } from "./ui";
 
 export interface PartialChannel {
@@ -119,13 +119,13 @@ export function ChannelManager() {
         if (!cleanId) return;
 
         if (!/^\d{17,20}$/.test(cleanId)) {
-            showTranslationToast("Invalid channel ID format.");
+            toast("Invalid channel ID format.", "critical");
             setSelectedChannel(undefined);
             return;
         }
 
         if (channels.some((c: PartialChannel) => c.id === cleanId)) {
-            showTranslationToast("Channel already added.");
+            toast("Channel already added.", "critical");
             setSelectedChannel(undefined);
             return;
         }

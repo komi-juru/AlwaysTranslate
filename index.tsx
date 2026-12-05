@@ -33,7 +33,7 @@ const SettingsHeader = ({ title }: { title: string }) => (
 );
 
 // Wire up dynamic COMPONENT settings (avoids circular imports)
-settings.def.ui_githubLink.component = () => <PluginLinks pluginName="AlwaysTranslate" repo="https://github.com/komi-juru/alwaystranslate" />;
+settings.def.ui_githubLink.component = () => <PluginLinks pluginName="AlwaysTranslate" repo="https://github.com/komi-juru/AlwaysTranslate" />;
 settings.def.header_translation.component = () => <SettingsHeader title="Translation" />;
 settings.def.header_management.component = () => <SettingsHeader title="Channels & Outgoing Messages" />;
 settings.def.header_design.component = () => <SettingsHeader title="Appearance" />;
@@ -55,8 +55,6 @@ export default definePlugin({
     github: "https://github.com/komi-juru/AlwaysTranslate",
     settings,
 
-    // 🔄 Lifecycle 🔄
-
     async start() {
         const generation = ++lifecycleGeneration;
         resetAllWorkers();
@@ -75,16 +73,11 @@ export default definePlugin({
         resetAllWorkers();
         removeMessageAccessory("AlwaysTranslate");
 
-        // Restore any hidden original messages
-        document.querySelectorAll('[id^="message-content-"]').forEach(el => {
-            (el as HTMLElement).style.display = "";
-        });
-
-        // Force remove leftover translation UIs
+        // Messages already on screen keep their accessory until Discord re-renders them,
+        // so show hidden originals and remove translations right away.
+        document.querySelectorAll<HTMLElement>('[id^="message-content-"]').forEach(el => { el.style.display = ""; });
         document.querySelectorAll(".bat-translation").forEach(el => el.remove());
     },
-
-    // 🛠️ Header Bar Patch 🛠️
 
     patches: [
         {
@@ -100,8 +93,6 @@ export default definePlugin({
     renderTranslateButton() {
         return <TranslateHeaderButton />;
     },
-
-    // 📤 Outgoing Message Translation 📤
 
     async onBeforeMessageSend(channelId, message) {
         if (!pluginStarted) return;

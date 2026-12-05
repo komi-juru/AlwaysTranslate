@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { PROVIDER_INFO, PROVIDERS } from "./api/providers";
+
 export const CACHE_MAX_SIZE = 1000;
 export const CACHE_PERSISTENT_MAX_SIZE = 50000;
 export const CACHE_SAVE_DEBOUNCE = 5000; // ms
-export const GEMINI_BATCH_SIZE = 1000;
+/** Most messages in one translation request. */
+export const MAX_BATCH_MESSAGES = 1000;
 export const MAX_TRANSLATION_CHARS = 6000;
 export const GEMINI_TEMPERATURE = 0.3;
 export const BATCH_DEBOUNCE_MS = 200; // ms – messages arriving within this window share one request
@@ -43,13 +46,9 @@ export const LANGUAGES = [
     { label: "Ukrainian", value: "uk" },
 ] as const;
 
-export type LangCode = typeof LANGUAGES[number]["value"];
-
 export const GLOBAL_ENGINE_OPTIONS = [
     { label: "Disable", value: "disable" },
-    { label: "Gemini", value: "gemini" },
-    { label: "DeepSeek", value: "deepseek" },
-    { label: "OpenAI", value: "openai" },
+    ...PROVIDERS.map(provider => ({ label: PROVIDER_INFO[provider].name, value: provider as string }))
 ];
 
 export const CHANNEL_ENGINE_OPTIONS = [

@@ -151,7 +151,7 @@ test("Gemini still repairs literal newlines and unescaped quotes in malformed JS
 });
 
 test("toast deduplication stays bounded while retaining recent repeats", () => {
- const e=environment(), shown=[]; delete e.mocks['api/notify.ts']; e.mocks['utils/toast.ts']={showTranslationToast:text=>shown.push(text)};
+ const e=environment(), shown=[]; delete e.mocks['api/notify.ts']; e.mocks['utils/toast.ts']={toast:text=>shown.push(text)};
  const {showApiToast}=e.load('api/notify.ts');
  for(let i=0;i<101;i++)showApiToast('gemini','error '+i);
  showApiToast('gemini','error 100'); assert.equal(shown.length,101);
@@ -195,7 +195,7 @@ test("Gemini 429 details become a daily quota flag or a retry delay", async () =
 });
 
 test("paused-request toasts appear once per pause instead of once per failed batch", () => {
-    const e = environment(), shown = []; delete e.mocks["api/notify.ts"]; e.mocks["utils/toast.ts"] = { showTranslationToast: text => shown.push(text) };
+    const e = environment(), shown = []; delete e.mocks["api/notify.ts"]; e.mocks["utils/toast.ts"] = { toast: text => shown.push(text) };
     const { reportTranslationError } = e.load("api/notify.ts");
     for (let seconds = 30; seconds > 20; seconds--) {
         reportTranslationError("gemini", Object.assign(Error(`API rate limit exceeded Try again in ${seconds}s.`), { backoffUntil: Date.now() + seconds * 1000, backoffReason: "API rate limit exceeded" }));

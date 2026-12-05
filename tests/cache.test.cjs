@@ -194,7 +194,7 @@ test("1000 mixed cache writes, deletions and save failures converge without stal
         if (i % 3 === 0) await cache.flush();
     }
     recovered = true; await cache.flush();
-    assert.deepEqual(stored(e).entries, [...cache.persistentCache].map(([key, entry]) => [key, entry.value]));
+    assert.deepEqual(stored(e).entries, [...cache.persistentCache.entries()]);
     assert.equal(cache.dirty, false); assert.equal(cache.saveTimeout, null);
 });
 
@@ -208,4 +208,18 @@ test("unchanged results persist as bounded cache entries and skip requests on re
     const restored = environment(); restored.dataStore.values.set("AlwaysTranslate_cache", stored(e));
     const loaded = restored.load("utils/cache.ts").TranslationCache.getInstance(); await loaded.init(); assert.equal(loaded.peek(props.cacheKey), "");
     cache.clearAll(); const third = translationHookRunner(e, props); third.render(); await tick(); assert.equal(calls, 2); third.unmount(); await cache.flush(); await loaded.flush();
+});
+
+test("byte-bounded LRU evicts least recently used entries by count and size and skips oversized ones", () => {
+    const { ByteLru } = environment().load("utils/lru.ts");
+    const lru = new ByteLru(3, 10, 6);
+    assert.equal(lru.set("a", 1, 3), 0); lru.set("b", 2, 3); lru.set("c", 3, 3);
+    lru.get("a");
+    assert.equal(lru.set("d", 4, 3), 1, "a 4th entry pushes out b, the least recently used (a was just read)");
+    assert.deepEqual([...lru.entries()], [["c", 3], ["a", 1], ["d", 4]]);
+    assert.equal(lru.set("e", 5, 5), 2, "9 + 5 bytes is over 10: c and then a go");
+    assert.deepEqual([...lru.entries()], [["d", 4], ["e", 5]]);
+    assert.equal(lru.set("d", 6, 7), 1, "an oversized value is not stored, and the old one is removed");
+    assert.equal(lru.has("d"), false); assert.equal(lru.peek("e"), 5);
+    lru.clear(); assert.equal(lru.size, 0); lru.set("x", 1, 10); assert.equal(lru.size, 0, "budget 6 per entry");
 });

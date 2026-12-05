@@ -10,7 +10,7 @@ import { ComponentDispatch, DraftStore, DraftType, ReactDOM, SelectedChannelStor
 import { effectiveEngine, getChannelConfig, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { isAlreadyInLanguage, shouldTranslate } from "../utils/message";
-import { showTranslationToast } from "../utils/toast";
+import { toast } from "../utils/toast";
 import { clearDetectedLanguages, detectOutgoingLanguage } from "./detectLanguage";
 import { TRANSLATION_TIMEOUT_MS } from "./errors";
 import { describeTranslationError } from "./notify";
@@ -96,7 +96,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
             }
             if (!isActive() || token.signal.aborted) return { cancel: true };
             if (!language) {
-                showTranslationToast("Could not detect the other person's language. Set a channel language before sending.");
+                toast("Could not detect the other person's language. Set a channel language before sending.", "critical");
                 return { cancel: true };
             }
             targetLang = language;
@@ -108,7 +108,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
         });
         if (!isActive() || token.signal.aborted) return { cancel: true };
         if (!result) {
-            showTranslationToast("Translation failed. Your message was not sent.");
+            toast("Translation failed. Your message was not sent.", "critical");
             return { cancel: true };
         }
         if (result === original) return;
@@ -124,7 +124,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
                 if (!isActive() || token.signal.aborted) return;
                 if (SelectedChannelStore.getChannelId() !== channelId ||
                     DraftStore.getDraft(channelId, DraftType.ChannelMessage) !== originalDraft) {
-                    showTranslationToast("Preview cancelled because the channel or draft changed. Your message was not sent.");
+                    toast("Preview cancelled because the channel or draft changed. Your message was not sent.", "critical");
                     return;
                 }
                 ReactDOM.flushSync(() => ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT"));
@@ -134,7 +134,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
                 if (previews.size > 100) previews.delete(previews.keys().next().value!);
                 syncPreviews(false);
             } catch {
-                showTranslationToast("Could not insert the translation preview. Your message was not sent.");
+                toast("Could not insert the translation preview. Your message was not sent.", "critical");
             }
         }, 0);
         previewInsertions.add(insertion);
@@ -142,7 +142,7 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
     } catch (error) {
         if (isActive() && !token.signal.aborted) {
             const reason = describeTranslationError(error).replace(/\.$/, "");
-            showTranslationToast(`${reason}. Your message was not sent.`);
+            toast(`${reason}. Your message was not sent.`, "critical");
         }
         return { cancel: true };
     } finally {

@@ -11,20 +11,23 @@ import { CACHE_MAX_SIZE, CACHE_PERSISTENT_MAX_SIZE, CACHE_SAVE_DEBOUNCE } from "
 import { CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT, CACHE_KEY_PREFIX, CACHE_VERSION, cacheEntryBytes, DISPLAY_CACHE_BYTE_BUDGET, OUTGOING_CACHE_BYTE_BUDGET } from "./cachePolicy";
 import { getChannelCachePrefix } from "./hash";
 import { Logger } from "./logger";
+import { ByteLru } from "./lru";
 
 /** Translations are persisted in Vencord's DataStore (IndexedDB), oldest entry first. */
-export const CACHE_STORE_KEY = "AlwaysTranslate_cache";
-type Entry = { value: string; bytes: number };
+const CACHE_STORE_KEY = "AlwaysTranslate_cache";
 interface StoredCache { version: number; entries: [string, string][]; }
 
+/**
+ * Three caches, each bounded by entry count and bytes:
+ * - persistent: translations by cache key (settings fingerprint + source text), saved across restarts;
+ * - outgoing: the original text of messages you sent translated, so your own messages show what you wrote;
+ * - displayed: which cache key each message on screen used, so it keeps its translation if settings change.
+ */
 export class TranslationCache {
     private static instance: TranslationCache | null = null;
-    private persistentCache = new Map<string, Entry>();
-    private persistentBytes = 0;
-    private outgoingCache = new Map<string, Entry>();
-    private outgoingBytes = 0;
-    private displayed = new Map<string, { cacheKey: string; source: string; bytes: number }>();
-    private displayedBytes = 0;
+    private persistentCache = new ByteLru<string>(CACHE_PERSISTENT_MAX_SIZE, CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT);
+    private outgoingCache = new ByteLru<string>(CACHE_MAX_SIZE, OUTGOING_CACHE_BYTE_BUDGET, CACHE_ENTRY_BYTE_LIMIT);
+    private displayed = new ByteLru<{ cacheKey: string; source: string; }>(CACHE_MAX_SIZE, DISPLAY_CACHE_BYTE_BUDGET);
     private dirty = false;
     private initPromise: Promise<void> | null = null;
     private globalGeneration = 0;
@@ -48,23 +51,21 @@ export class TranslationCache {
             const stored = await DataStore.get<StoredCache>(CACHE_STORE_KEY);
             if (generation !== this.globalGeneration) return;
             if (stored?.version === CACHE_VERSION && Array.isArray(stored.entries)) {
-                // Entries written before loading finished are newer, so keep them in front of the saved ones.
-                const current = Array.from(this.persistentCache);
-                this.persistentCache.clear(); this.persistentBytes = 0;
+                // Entries written before loading finished are newer, so they go after (in front of) the saved ones.
+                const current = Array.from(this.persistentCache.entries());
+                this.persistentCache.clear();
+                let evicted = 0;
                 for (const item of stored.entries) {
                     if (!Array.isArray(item)) continue;
                     const [key, value] = item;
                     if (typeof key !== "string" || !key.startsWith(CACHE_KEY_PREFIX) || typeof value !== "string") continue;
-                    const bytes = cacheEntryBytes(key, value);
-                    if (bytes > CACHE_ENTRY_BYTE_LIMIT) continue;
-                    this.persistentCache.set(key, { value, bytes }); this.persistentBytes += bytes;
+                    evicted += this.persistentCache.set(key, value, cacheEntryBytes(key, value));
                 }
-                for (const [key, entry] of current) {
-                    this.persistentBytes -= this.persistentCache.get(key)?.bytes ?? 0;
-                    this.persistentCache.delete(key);
-                    this.persistentCache.set(key, entry); this.persistentBytes += entry.bytes;
+                for (const [key, value] of current) {
+                    const replaced = this.persistentCache.has(key) ? 1 : 0;
+                    evicted += this.persistentCache.set(key, value, cacheEntryBytes(key, value)) - replaced;
                 }
-                this.trim();
+                if (evicted) this.dirty = true;
             } else if (stored != null) {
                 this.dirty = true; // Drop caches written by older versions.
             }
@@ -84,44 +85,24 @@ export class TranslationCache {
     }
 
     private remove(key: string) {
-        const entry = this.persistentCache.get(key);
-        if (entry) this.persistentBytes -= entry.bytes;
         if (this.persistentCache.delete(key)) this.dirty = true;
-    }
-
-    private trim() {
-        while (this.persistentCache.size > CACHE_PERSISTENT_MAX_SIZE || this.persistentBytes > CACHE_BYTE_BUDGET) {
-            this.remove(this.persistentCache.keys().next().value!);
-        }
     }
 
     public setOutgoing(channelId: string, text: string, original: string) {
         const key = getChannelCachePrefix(channelId) + text.trim();
-        this.outgoingBytes -= this.outgoingCache.get(key)?.bytes ?? 0;
-        this.outgoingCache.delete(key);
-        const bytes = cacheEntryBytes(key, original);
-        if (bytes <= CACHE_ENTRY_BYTE_LIMIT) {
-            this.outgoingCache.set(key, { value: original, bytes }); this.outgoingBytes += bytes;
-        }
-        while (this.outgoingCache.size > CACHE_MAX_SIZE || this.outgoingBytes > OUTGOING_CACHE_BYTE_BUDGET) {
-            const oldest = this.outgoingCache.keys().next().value!;
-            this.outgoingBytes -= this.outgoingCache.get(oldest)!.bytes; this.outgoingCache.delete(oldest);
-        }
+        this.outgoingCache.set(key, original, cacheEntryBytes(key, original));
     }
 
     public getOutgoing(channelId: string, text: string): string | undefined {
-        const key = getChannelCachePrefix(channelId) + text.trim(), entry = this.outgoingCache.get(key);
-        if (entry) { this.outgoingCache.delete(key); this.outgoingCache.set(key, entry); }
-        return entry?.value;
+        return this.outgoingCache.get(getChannelCachePrefix(channelId) + text.trim());
     }
 
-    public getDisplayed(channelId: string, messageId: string, source: string, target: string): { cacheKey: string; text: string } | undefined {
+    public getDisplayed(channelId: string, messageId: string, source: string, target: string): { cacheKey: string; text: string; } | undefined {
         const key = JSON.stringify([channelId, messageId, target]);
-        const entry = this.displayed.get(key);
+        const entry = this.displayed.peek(key);
         if (!entry) return;
         const text = this.peek(entry.cacheKey);
         if (entry.source !== source || !text) {
-            this.displayedBytes -= entry.bytes;
             this.displayed.delete(key);
             return;
         }
@@ -131,18 +112,7 @@ export class TranslationCache {
     public rememberDisplayed(channelId: string, messageId: string, source: string, target: string, cacheKey: string) {
         if (!this.has(cacheKey)) return;
         const key = JSON.stringify([channelId, messageId, target]);
-        this.displayedBytes -= this.displayed.get(key)?.bytes ?? 0;
-        this.displayed.delete(key);
-        const bytes = cacheEntryBytes(key, source) + cacheEntryBytes(cacheKey, "");
-        if (bytes <= DISPLAY_CACHE_BYTE_BUDGET) {
-            this.displayed.set(key, { cacheKey, source, bytes });
-            this.displayedBytes += bytes;
-        }
-        while (this.displayed.size > CACHE_MAX_SIZE || this.displayedBytes > DISPLAY_CACHE_BYTE_BUDGET) {
-            const oldest = this.displayed.keys().next().value!;
-            this.displayedBytes -= this.displayed.get(oldest)!.bytes;
-            this.displayed.delete(oldest);
-        }
+        this.displayed.set(key, { cacheKey, source }, cacheEntryBytes(key, source) + cacheEntryBytes(cacheKey, ""));
     }
 
     private persist(): Promise<void> {
@@ -151,7 +121,7 @@ export class TranslationCache {
             if (this.saveTimeout) { clearTimeout(this.saveTimeout); this.saveTimeout = null; }
             if (!this.dirty) return;
             this.dirty = false;
-            const snapshot: StoredCache = { version: CACHE_VERSION, entries: Array.from(this.persistentCache, ([key, entry]) => [key, entry.value]) };
+            const snapshot: StoredCache = { version: CACHE_VERSION, entries: Array.from(this.persistentCache.entries()) };
             try {
                 await DataStore.set(CACHE_STORE_KEY, snapshot);
                 this.saveFailures = 0;
@@ -186,32 +156,35 @@ export class TranslationCache {
         void promise.then(cleanup, cleanup);
     }
 
+    /** Reads a translation and marks it as recently used. */
     get(key: string): string | undefined {
-        const entry = this.persistentCache.get(key);
-        if (entry) { this.persistentCache.delete(key); this.persistentCache.set(key, entry); }
-        return entry?.value;
+        return this.persistentCache.get(key);
     }
 
-    public peek(key: string): string | undefined { return this.persistentCache.get(key)?.value; }
+    public peek(key: string): string | undefined {
+        return this.persistentCache.peek(key);
+    }
 
+    /** Stores a translation ("" marks text the model returned unchanged). Only real engines are cached. */
     set(key: string, translated: string, engine: string) {
         if (!providerOf(engine)) return;
-        if (this.peek(key) === translated) { this.get(key); return; }
-        this.remove(key);
-        const bytes = cacheEntryBytes(key, translated);
-        if (bytes <= CACHE_ENTRY_BYTE_LIMIT) {
-            this.persistentCache.set(key, { value: translated, bytes }); this.persistentBytes += bytes;
-            this.dirty = true; this.trim();
+        if (this.peek(key) === translated) {
+            this.get(key);
+            return;
         }
+        const existed = this.persistentCache.has(key);
+        const bytes = cacheEntryBytes(key, translated);
+        this.persistentCache.set(key, translated, bytes);
+        if (existed || bytes <= CACHE_ENTRY_BYTE_LIMIT) this.dirty = true;
         this.saveToStorage();
     }
 
     has(key: string): boolean { return this.persistentCache.has(key); }
 
     public clearAll() {
-        this.persistentCache.clear(); this.persistentBytes = 0;
-        this.outgoingCache.clear(); this.outgoingBytes = 0;
-        this.displayed.clear(); this.displayedBytes = 0;
+        this.persistentCache.clear();
+        this.outgoingCache.clear();
+        this.displayed.clear();
         this.pending.clear(); this.dirty = true;
         this.globalGeneration++;
         this.saveToStorage();

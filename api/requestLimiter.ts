@@ -6,7 +6,7 @@
 
 import { type Provider, PROVIDERS } from "./providers";
 
-export function createRequestLimiter(maxConcurrent: number) {
+function createRequestLimiter(maxConcurrent: number) {
     let active = 0;
     const waiting: (() => void)[] = [];
 

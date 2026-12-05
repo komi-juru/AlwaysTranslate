@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { showTranslationToast } from "../utils/toast";
+import { toast } from "../utils/toast";
 import { describeApiError, errorInfo } from "./errors";
 import { PROVIDER_INFO, providerOf } from "./providers";
 
@@ -20,7 +20,7 @@ export function showApiToast(engine: string, message: string, cooldown = TOAST_D
     recentToasts.set(key, now);
     if (recentToasts.size > 100) recentToasts.delete(recentToasts.keys().next().value!);
     const provider = providerOf(engine);
-    showTranslationToast(`${provider ? PROVIDER_INFO[provider].name : engine}: ${message}`);
+    toast(`${provider ? PROVIDER_INFO[provider].name : engine}: ${message}`, "critical");
 }
 
 /** User-facing text for any translation error, keeping the wait time of paused requests. */

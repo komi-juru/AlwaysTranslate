@@ -10,7 +10,7 @@ import { useState } from "@webpack/common";
 import { clearBackoff } from "../api/backoff";
 import { settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
-import { showTranslationToast } from "../utils/toast";
+import { toast } from "../utils/toast";
 import { Section } from "./ui";
 
 export function ClearCacheButton() {
@@ -25,7 +25,7 @@ export function ClearCacheButton() {
                     clearBackoff();
                     settings.store._cacheVersion = (settings.store._cacheVersion || 0) + 1;
                     setCount(0);
-                    showTranslationToast("All translation caches have been cleared.", "success");
+                    toast("All translation caches have been cleared.", "success");
                 }}
             >
                 Clear All Caches ({count})

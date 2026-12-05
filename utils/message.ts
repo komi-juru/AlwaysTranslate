@@ -11,7 +11,7 @@ import { settings } from "../settings";
  * so every path agrees on what counts as protected content and as "already in the target language".
  */
 
-export const PLAIN_MENTION_PATTERN = /(?<![\p{L}\p{N}_.@])@[\p{L}\p{N}_]+(?:[.-][\p{L}\p{N}_]+)*/gu;
+const PLAIN_MENTION_PATTERN = /(?<![\p{L}\p{N}_.@])@[\p{L}\p{N}_]+(?:[.-][\p{L}\p{N}_]+)*/gu;
 
 /** Discord markup (mentions, channels, custom emojis, timestamps), URLs and code. */
 const MARKUP_URL_CODE = /<[^>]+>|https?:\/\/[^\s]+|```[\s\S]*?```|`[^`]+`/;

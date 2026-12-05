@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { toast } from "../components/ui";
+import { showToast } from "@webpack/common";
 
-export function showTranslationToast(text: string, variant: "critical" | "success" = "critical") {
-    toast(text, variant);
+/** Discord's own toast. Without a variant it is a plain message. */
+export function toast(text: string, variant?: "success" | "critical") {
+    showToast({ text, variant });
 }

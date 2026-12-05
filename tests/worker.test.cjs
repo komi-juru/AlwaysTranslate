@@ -60,7 +60,7 @@ test("reset cancels a worker waiting for a request slot without sending", async 
 });
 
 test("reset aborts active requests and cancels chunks waiting for a slot", async () => {
-    const e = environment(); e.mocks["constants.ts"] = { GEMINI_BATCH_SIZE: 1, MAX_TRANSLATION_CHARS: 6000, BATCH_DEBOUNCE_MS: 200 };
+    const e = environment(); e.mocks["constants.ts"] = { MAX_BATCH_MESSAGES: 1, MAX_TRANSLATION_CHARS: 6000, BATCH_DEBOUNCE_MS: 200 };
     const signals = []; let calls = 0;
     e.mocks["api/batch.ts"].translateBatch = async (_, signal) => { calls++; signals.push(signal); return new Promise(() => {}); };
     const { AiChannelWorker } = e.load("api/worker.ts");

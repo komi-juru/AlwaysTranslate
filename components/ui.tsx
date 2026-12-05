@@ -10,15 +10,10 @@ import { Heading } from "@components/Heading";
 import { DownArrow, RightArrow } from "@components/Icons";
 import { Paragraph } from "@components/Paragraph";
 import { classNameFactory } from "@utils/css";
-import { Clickable, showToast, TextInput, useEffect, useState } from "@webpack/common";
+import { Clickable, TextInput, useEffect, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 export const cl = classNameFactory("bat-");
-
-/** Discord's own toast. Without a variant it is a plain message. */
-export function toast(text: string, variant?: "success" | "critical") {
-    showToast({ text, variant });
-}
 
 /** A titled block in a settings page or modal, like Vencord's own settings. */
 export function Section({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode; }) {

@@ -222,7 +222,7 @@ test("unchanged successful outgoing translations send the original without a pre
                 DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => original },
                 ComponentDispatch: { dispatchToLastSubscribed: (...args) => actions.push(args) }
             });
-            e.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
+            e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
             e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing: () => { cacheWrites++; } }) } };
             e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
             const message = { content: original, attachments: [{ id: "file" }] };
@@ -240,7 +240,7 @@ test("unchanged responses remain hidden for reading; actual outgoing API errors 
     assert.equal(await safeTranslate("Привет", { targetLang: "ru", engine: "gemini", channelId: "123", messageId: "" }), null);
     const f = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini", geminiApiKey: "key", channelList: [{ id: "123", lang: "ru" }] });
     Object.assign(f.mocks["@webpack/common"], { DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "Привет" } });
-    const notices = []; f.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
+    const notices = []; f.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
     f.mocks["api/batch.ts"].translateBatch = async () => { throw Error("network failed"); };
     const message = { content: "Привет" };
     assert.deepEqual(await f.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
@@ -298,7 +298,7 @@ test("outgoing messages preserve mentions and emojis regardless of appearance se
  const e=environment({translateOutgoing:true,previewOutgoing:preview,translationEngine:engine,hideEmojis:true,hideMentions:true,channelList:[{id:'123',lang:'en'}]});
  const original='<@123> <@&456> 안녕하세요 😀 <:wave:789>',notices=[];let draft=original;
  Object.assign(e.mocks['@webpack/common'],{DraftType:{ChannelMessage:0},DraftStore:{getDraft:()=>draft,addChangeListener(){},removeChangeListener(){}},SelectedChannelStore:{getChannelId:()=> '123'},ReactDOM:{flushSync:fn=>fn()},ComponentDispatch:{dispatchToLastSubscribed:(event,data)=>{draft=event==='CLEAR_TEXT'?'':draft+data.rawText;}}});
- e.mocks['utils/toast.ts']={showTranslationToast:text=>notices.push(text)};
+ e.mocks['utils/toast.ts']={toast:text=>notices.push(text)};
  e.mocks['api/batch.ts'].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:m.text.replace('안녕하세요','Hello')}));
  const outgoing=e.load('api/outgoing.ts'),message={content:original};
  const outcome=await outgoing.handleOutgoingTranslation('123',message,()=>true);
