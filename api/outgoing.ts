@@ -7,7 +7,7 @@
 import type { MessageObject } from "@api/MessageEvents";
 import { ComponentDispatch, DraftStore, DraftType, ReactDOM, SelectedChannelStore } from "@webpack/common";
 
-import { effectiveEngine, getChannelConfig, settings } from "../settings";
+import { type ChannelConfig, effectiveEngine, getChannelConfig, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { isAlreadyInLanguage, shouldTranslate } from "../utils/message";
 import { toast } from "../utils/toast";
@@ -16,137 +16,219 @@ import { TRANSLATION_TIMEOUT_MS } from "./errors";
 import { describeTranslationError } from "./notify";
 import { safeTranslate } from "./translate";
 
-const previews = new Map<string, { text: string; expires: number }>();
-let previewTimer: ReturnType<typeof setTimeout> | undefined;
-let watchingDrafts = false;
+/**
+ * Translating messages before they are sent. With preview on, the translation replaces the draft and the send
+ * is cancelled; sending that draft again sends it as is. With preview off, the message is replaced in place.
+ */
 
-function syncPreviews(checkDrafts = true) {
-    if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = undefined;
-    for (const [channel, entry] of previews) {
-        if (entry.expires <= Date.now() || (checkDrafts && DraftStore.getDraft(channel, DraftType.ChannelMessage) !== entry.text)) previews.delete(channel);
+type SendResult = { cancel: true; } | undefined;
+const CANCEL = { cancel: true } as const;
+const PREVIEW_LIFETIME_MS = 10 * 60_000;
+const MAX_PREVIEWS = 100;
+
+// ─── Previews waiting to be sent ───
+
+/**
+ * Translations placed in a draft, per channel. A preview is forgotten once it expires or its draft changes,
+ * and the draft store is only watched while at least one preview is waiting.
+ */
+class PreviewTracker {
+    private readonly previews = new Map<string, { text: string; expires: number; }>();
+    private timer: ReturnType<typeof setTimeout> | undefined;
+    private watching = false;
+    private readonly check = () => this.sync();
+
+    /** Whether the user is sending the preview shown in this channel, unchanged. */
+    isPreview(channelId: string, text: string) {
+        return this.previews.get(channelId)?.text === text;
     }
-    if (!previews.size) {
-        if (watchingDrafts) DraftStore.removeChangeListener(syncPreviews);
-        watchingDrafts = false;
-        return;
+
+    remember(channelId: string, text: string) {
+        this.previews.delete(channelId);
+        this.previews.set(channelId, { text, expires: Date.now() + PREVIEW_LIFETIME_MS });
+        if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
+        // The draft was just set to the preview, so there is nothing to compare yet.
+        this.sync(false);
     }
-    if (!watchingDrafts) DraftStore.addChangeListener(syncPreviews);
-    watchingDrafts = true;
-    const expires = Math.min(...Array.from(previews.values(), entry => entry.expires));
-    previewTimer = setTimeout(syncPreviews, Math.max(1, expires - Date.now()));
+
+    forget(channelId: string) {
+        this.previews.delete(channelId);
+        this.sync();
+    }
+
+    clear() {
+        this.previews.clear();
+        this.sync();
+    }
+
+    private sync(checkDrafts = true) {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = undefined;
+        for (const [channel, entry] of this.previews) {
+            const edited = checkDrafts && DraftStore.getDraft(channel, DraftType.ChannelMessage) !== entry.text;
+            if (entry.expires <= Date.now() || edited) this.previews.delete(channel);
+        }
+        if (!this.previews.size) {
+            if (this.watching) DraftStore.removeChangeListener(this.check);
+            this.watching = false;
+            return;
+        }
+        if (!this.watching) DraftStore.addChangeListener(this.check);
+        this.watching = true;
+        const nextExpiry = Math.min(...Array.from(this.previews.values(), entry => entry.expires));
+        this.timer = setTimeout(this.check, Math.max(1, nextExpiry - Date.now()));
+    }
 }
 
-function forgetPreview(channel: string) {
-    previews.delete(channel);
-    syncPreviews();
-}
+const previews = new PreviewTracker();
+/** One translation per channel at a time. */
 const pending = new Map<string, AbortController>();
-const previewInsertions = new Set<ReturnType<typeof setTimeout>>();
+const scheduledInsertions = new Set<ReturnType<typeof setTimeout>>();
 
 export function resetOutgoingTranslations() {
-    for (const timer of previewInsertions) clearTimeout(timer);
-    previewInsertions.clear();
+    for (const timer of scheduledInsertions) clearTimeout(timer);
+    scheduledInsertions.clear();
     previews.clear();
-    syncPreviews();
     pending.forEach(controller => controller.abort());
     pending.clear();
     clearDetectedLanguages();
     document.body.classList.remove("bat-translating-active");
 }
 
-export async function handleOutgoingTranslation(channelId: string, message: MessageObject, isActive: () => boolean) {
+// ─── Sending ───
+
+/**
+ * Called before a message is sent. Returns `{ cancel: true }` to stop the send (to show a preview, or because
+ * translation failed), or nothing to let it go out, possibly with `message.content` replaced.
+ * `isActive` turns false when the plugin stops, so late results are dropped.
+ */
+export async function handleOutgoingTranslation(channelId: string, message: MessageObject, isActive: () => boolean): Promise<SendResult> {
     if (!settings.store.translateOutgoing || !message.content) return;
     const { allowed, config } = getChannelConfig(channelId);
     if (!allowed) return;
 
-    if (previews.get(channelId)?.text === message.content) {
-        forgetPreview(channelId);
+    if (previews.isPreview(channelId, message.content)) {
+        previews.forget(channelId);
         return;
     }
-    forgetPreview(channelId);
+    previews.forget(channelId);
+
     const { ignorePrefix } = settings.store;
     if (ignorePrefix && message.content.startsWith(ignorePrefix)) {
         message.content = message.content.slice(ignorePrefix.length);
         return;
     }
 
-    let targetLang = config?.lang || "auto";
     const engine = effectiveEngine(config);
-    if (engine === "disable") return;
-    if (targetLang === "auto" && !shouldTranslate(message.content, "und")) return;
-    if (isAlreadyInLanguage(message.content, targetLang, true)) return;
-    if (targetLang !== "auto" && !shouldTranslate(message.content, targetLang)) return;
-    if (pending.has(channelId)) return { cancel: true };
+    const channelLanguage = config?.lang || "auto";
+    if (engine === "disable" || !needsTranslation(message.content, channelLanguage)) return;
+    if (pending.has(channelId)) return CANCEL;
 
     const token = new AbortController();
     pending.set(channelId, token);
-    const original = message.content;
-    const originalDraft = DraftStore.getDraft(channelId, DraftType.ChannelMessage);
-    const preview = settings.store.previewOutgoing;
+    const current = () => isActive() && !token.signal.aborted;
     document.body.classList.add("bat-translating-active");
     try {
-        if (targetLang === "auto") {
-            const timer = setTimeout(() => token.abort(), TRANSLATION_TIMEOUT_MS);
-            let language: string | null;
-            try {
-                language = await detectOutgoingLanguage(channelId, engine, token.signal);
-            } finally {
-                clearTimeout(timer);
-            }
-            if (!isActive() || token.signal.aborted) return { cancel: true };
-            if (!language) {
-                toast("Could not detect the other person's language. Set a channel language before sending.", "critical");
-                return { cancel: true };
-            }
-            targetLang = language;
-            if (isAlreadyInLanguage(original, targetLang, true)) return;
-            if (!shouldTranslate(original, targetLang)) return;
-        }
-        const result = await safeTranslate(original, {
-            targetLang, engine, channelId, customPrompt: config?.outgoingCustomPrompt?.trim() || "", outgoing: true
-        });
-        if (!isActive() || token.signal.aborted) return { cancel: true };
-        if (!result) {
-            toast("Translation failed. Your message was not sent.", "critical");
-            return { cancel: true };
-        }
-        if (result === original) return;
-        TranslationCache.getInstance().setOutgoing(channelId, result, original);
-        if (!preview) {
-            message.content = result;
-            return;
-        }
-
-        const insertion = setTimeout(() => {
-            previewInsertions.delete(insertion);
-            try {
-                if (!isActive() || token.signal.aborted) return;
-                if (SelectedChannelStore.getChannelId() !== channelId ||
-                    DraftStore.getDraft(channelId, DraftType.ChannelMessage) !== originalDraft) {
-                    toast("Preview cancelled because the channel or draft changed. Your message was not sent.", "critical");
-                    return;
-                }
-                ReactDOM.flushSync(() => ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT"));
-                ComponentDispatch.dispatchToLastSubscribed("INSERT_TEXT", { rawText: result, plainText: result });
-                previews.delete(channelId);
-                previews.set(channelId, { text: result, expires: Date.now() + 10 * 60_000 });
-                if (previews.size > 100) previews.delete(previews.keys().next().value!);
-                syncPreviews(false);
-            } catch {
-                toast("Could not insert the translation preview. Your message was not sent.", "critical");
-            }
-        }, 0);
-        previewInsertions.add(insertion);
-        return { cancel: true };
+        return await translateBeforeSending({ channelId, message, config, engine, channelLanguage, preview: settings.store.previewOutgoing, token, current });
     } catch (error) {
-        if (isActive() && !token.signal.aborted) {
-            const reason = describeTranslationError(error).replace(/\.$/, "");
-            toast(`${reason}. Your message was not sent.`, "critical");
-        }
-        return { cancel: true };
+        if (current()) notSent(describeTranslationError(error).replace(/\.$/, "") + ".");
+        return CANCEL;
     } finally {
         if (pending.get(channelId) === token) pending.delete(channelId);
         if (pending.size === 0) document.body.classList.remove("bat-translating-active");
     }
+}
+
+interface SendContext {
+    channelId: string;
+    message: MessageObject;
+    config: ChannelConfig | null;
+    engine: string;
+    /** The channel's language setting; "auto" follows the other person's language. */
+    channelLanguage: string;
+    /** Show the translation in the draft instead of sending it. */
+    preview: boolean;
+    token: AbortController;
+    /** False once the send was cancelled or the plugin stopped. */
+    current(): boolean;
+}
+
+async function translateBeforeSending({ channelId, message, config, engine, channelLanguage, preview, token, current }: SendContext): Promise<SendResult> {
+    const original = message.content;
+    const originalDraft = DraftStore.getDraft(channelId, DraftType.ChannelMessage);
+
+    let targetLang = channelLanguage;
+    if (targetLang === "auto") {
+        const detected = await detectWithTimeout(channelId, engine, token);
+        if (!current()) return CANCEL;
+        if (!detected) {
+            toast("Could not detect the other person's language. Set a channel language before sending.", "critical");
+            return CANCEL;
+        }
+        targetLang = detected;
+        if (!needsTranslation(original, targetLang)) return;
+    }
+
+    const result = await safeTranslate(original, {
+        targetLang, engine, channelId, customPrompt: config?.outgoingCustomPrompt?.trim() || "", outgoing: true
+    });
+    if (!current()) return CANCEL;
+    if (!result) {
+        notSent("Translation failed.");
+        return CANCEL;
+    }
+    if (result === original) return;
+    TranslationCache.getInstance().setOutgoing(channelId, result, original);
+
+    if (!preview) {
+        message.content = result;
+        return;
+    }
+    schedulePreview(channelId, result, originalDraft, current);
+    return CANCEL;
+}
+
+/**
+ * Whether outgoing text should be translated into `targetLang` ("auto" until the other person's language
+ * is known): it has words, and is not already in that language.
+ */
+function needsTranslation(content: string, targetLang: string): boolean {
+    if (targetLang === "auto") return shouldTranslate(content, "und");
+    return !isAlreadyInLanguage(content, targetLang, true) && shouldTranslate(content, targetLang);
+}
+
+async function detectWithTimeout(channelId: string, engine: string, token: AbortController): Promise<string | null> {
+    const timer = setTimeout(() => token.abort(), TRANSLATION_TIMEOUT_MS);
+    try {
+        return await detectOutgoingLanguage(channelId, engine, token.signal);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Replaces the draft with the translation once the send that was cancelled has finished, unless the user
+ * meanwhile switched channels or edited the draft.
+ */
+function schedulePreview(channelId: string, text: string, originalDraft: string, current: () => boolean) {
+    const insertion = setTimeout(() => {
+        scheduledInsertions.delete(insertion);
+        try {
+            if (!current()) return;
+            if (SelectedChannelStore.getChannelId() !== channelId || DraftStore.getDraft(channelId, DraftType.ChannelMessage) !== originalDraft) {
+                notSent("Preview cancelled because the channel or draft changed.");
+                return;
+            }
+            ReactDOM.flushSync(() => ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT"));
+            ComponentDispatch.dispatchToLastSubscribed("INSERT_TEXT", { rawText: text, plainText: text });
+            previews.remember(channelId, text);
+        } catch {
+            notSent("Could not insert the translation preview.");
+        }
+    }, 0);
+    scheduledInsertions.add(insertion);
+}
+
+function notSent(reason: string) {
+    toast(`${reason} Your message was not sent.`, "critical");
 }

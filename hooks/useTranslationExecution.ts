@@ -23,11 +23,16 @@ interface UseTranslationExecutionProps {
     /** The active provider's API key; a new key retries messages that failed. */
     apiKey?: string;
     cachedTranslated: string | undefined;
+    /** Bumped when the cache is cleared, so messages translate again. */
     cacheRevision: number;
 }
 
+/** Failed messages listen on this event; the retry button of any of them retries all of them in the channel. */
+const retryEvent = (channelId: string) => "bat-retry-failed-" + channelId;
+
 /**
- * Hook to manage the execution of the API translation request and caching logic.
+ * Translates one message: uses the cache when it can, shares in-flight requests for the same text,
+ * stores results, and exposes a retry for failures.
  */
 export function useTranslationExecution({
     messageId,
@@ -45,13 +50,15 @@ export function useTranslationExecution({
 }: UseTranslationExecutionProps) {
     const [translatedText, setTranslatedText] = useState<string | null>(cachedTranslated ?? null);
     const [isTranslating, setIsTranslating] = useState(false);
-
-    const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+    const [failure, setFailure] = useState<{ key: string; message: string; } | null>(null);
     const [retryVersion, setRetryVersion] = useState(0);
     const inFlight = useRef(false);
-    const requestKey = cacheKey + ":" + messageId;
 
-    // Sync state when a cached translation becomes available
+    /** Identifies this message's request; a failure only belongs to the request that produced it. */
+    const requestKey = cacheKey + ":" + messageId;
+    const eligible = allowed && !skipMessage && shouldTranslateContent && currentEngine !== "disable";
+
+    // A cached translation (possibly from another message with the same text) shows right away.
     useEffect(() => {
         if (cachedTranslated && allowed && currentEngine !== "disable") {
             const cache = TranslationCache.getInstance();
@@ -64,36 +71,31 @@ export function useTranslationExecution({
         }
     }, [cachedTranslated, cacheKey, allowed, currentEngine, channelId, messageId, content, resolvedTarget]);
 
+    // Otherwise, request a translation.
     useEffect(() => {
         setFailure(null);
         inFlight.current = false;
-        // If we already have the text from cache, we don't need to fetch
-        if (cachedTranslated) {
-            return;
-        }
+        if (cachedTranslated) return;
 
-        if (TranslationCache.getInstance().peek(cacheKey) === "") {
-            TranslationCache.getInstance().get(cacheKey);
+        const cache = TranslationCache.getInstance();
+        // "" in the cache means the model returned this text unchanged: nothing to show, nothing to request.
+        if (cache.peek(cacheKey) === "") {
+            cache.get(cacheKey);
             setIsTranslating(false);
             setTranslatedText(null);
             return;
         }
-
-        if (!content || !allowed || skipMessage || !shouldTranslateContent || currentEngine === "disable") {
+        if (!content || !eligible) {
             setIsTranslating(false);
             setTranslatedText(null);
             return;
         }
 
         let cancelled = false;
-
-        const run = async () => {
-            if (cancelled) return;
-
+        void (async () => {
             setTranslatedText(null);
             inFlight.current = true;
 
-            const cache = TranslationCache.getInstance();
             const isCurrent = cache.generationGuard();
             let promise = cache.getPending(cacheKey, content);
             if (!promise) {
@@ -109,10 +111,9 @@ export function useTranslationExecution({
                 const result = await promise;
                 if (!isCurrent()) return;
                 if (result) cache.set(cacheKey, result, currentEngine);
-                if (!cancelled) {
-                    if (result) cache.rememberDisplayed(channelId, messageId, content, resolvedTarget, cacheKey);
-                    setTranslatedText(result);
-                }
+                if (cancelled) return;
+                if (result) cache.rememberDisplayed(channelId, messageId, content, resolvedTarget, cacheKey);
+                setTranslatedText(result);
             } catch (e) {
                 Logger.warn("Translate", "Translation request failed", e);
                 if (!cancelled && isCurrent()) setFailure({ key: requestKey, message: e instanceof Error ? e.message : "Translation failed" });
@@ -122,51 +123,37 @@ export function useTranslationExecution({
                     setIsTranslating(false);
                 }
             }
-        };
-
-        run();
+        })();
 
         return () => {
             cancelled = true;
             inFlight.current = false;
         };
-    }, [
-        cacheKey,
-        requestKey,
-        retryVersion,
-        cacheRevision,
-        content,
-        allowed,
-        resolvedTarget,
-        currentEngine,
-        apiKey,
-        skipMessage,
-        shouldTranslateContent,
-        cachedTranslated,
-        channelId,
-        messageId
-    ]);
+    }, [cacheKey, requestKey, retryVersion, cacheRevision, content, eligible, resolvedTarget, currentEngine, apiKey, cachedTranslated, channelId, messageId]);
 
+    const failed = !translatedText && failure?.key === requestKey;
+
+    // While failed, retry whenever any failed message in the channel asks to.
     useEffect(() => {
-        if (!failure || failure.key !== requestKey || translatedText) return;
+        if (!failed) return;
         const retryFailed = () => {
-            if (inFlight.current || !allowed || skipMessage || !shouldTranslateContent || currentEngine === "disable") return;
+            if (inFlight.current || !eligible) return;
             inFlight.current = true;
             setFailure(null);
             setRetryVersion(version => version + 1);
         };
-        const event = "bat-retry-failed-" + channelId;
+        const event = retryEvent(channelId);
         window.addEventListener(event, retryFailed);
         return () => window.removeEventListener(event, retryFailed);
-    }, [failure, requestKey, translatedText, channelId, allowed, skipMessage, shouldTranslateContent, currentEngine]);
+    }, [failed, channelId, eligible]);
 
     return {
         translatedText,
         isTranslating,
-        error: !translatedText && failure?.key === requestKey ? failure.message : null,
+        error: failed ? failure!.message : null,
         retry: () => {
-            if (inFlight.current || failure?.key !== requestKey || !allowed || skipMessage || !shouldTranslateContent || currentEngine === "disable") return;
-            window.dispatchEvent(new Event("bat-retry-failed-" + channelId));
+            if (inFlight.current || !failed || !eligible) return;
+            window.dispatchEvent(new Event(retryEvent(channelId)));
         }
     };
 }
