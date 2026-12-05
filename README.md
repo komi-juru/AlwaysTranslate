@@ -32,7 +32,7 @@ Supported engines:
 
 - Gemini: https://aistudio.google.com/api-keys
 - DeepSeek: https://platform.deepseek.com/
-- OpenAI: https://platform.openai.com/api-keys (the base URL can point to any OpenAI-compatible API, like OpenRouter or Groq)
+- OpenAI: https://platform.openai.com/api-keys
 
 ## Update
 
@@ -45,6 +45,6 @@ pnpm build
 
 ## Privacy
 
-Messages you translate are sent to the AI provider you chose. Translations are cached on your computer (up to 8 MB) and can be cleared in the plugin settings.
+Messages you translate are sent to the AI provider you chose. Translations are cached on your computer and can be cleared in the plugin settings.
 
 This plugin is not affiliated with or supported by Vencord.
