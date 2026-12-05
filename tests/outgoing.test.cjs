@@ -29,8 +29,8 @@ test("incoming and outgoing prompts stay separate across channels, including bla
     };
     const { translate } = e.load("api/translate.ts");
     for (const channel of e.store.channelList) {
-        await translate(channel.id, "", "hello", "ko", "gemini", { gemini: "key", deepseek: "" });
-        await translate(channel.id, "", "hello", "en", "gemini", { gemini: "key", deepseek: "" }, channel.outgoingCustomPrompt);
+        await translate("hello", { channelId: channel.id, messageId: "", targetLang: "ko", engine: "gemini" });
+        await translate("hello", { channelId: channel.id, messageId: "", targetLang: "en", engine: "gemini", customPrompt: channel.outgoingCustomPrompt });
     }
     assert.deepEqual(received, ["incoming A", "outgoing A", "incoming B", ""]);
 });
@@ -172,7 +172,7 @@ test("Auto outgoing targets the detected language instead of the reading languag
     };
     const message = { content: "안녕하세요" };
     const sending = e.handleOutgoingTranslation("123", message, () => true); await tick();
-    assert.equal(e.requests[0][1], "ja"); e.pending.resolve("こんにちは");
+    assert.equal(e.requests[0][1].targetLang, "ja"); e.pending.resolve("こんにちは");
     assert.equal(await sending, undefined); assert.equal(message.content, "こんにちは"); assert.equal(detected, 1);
 });
 
@@ -185,7 +185,7 @@ test("Auto outgoing blocks an undetected language; explicit languages bypass det
     e.store.channelList[0].lang = "en"; e.store.previewOutgoing = false;
     const sending = e.handleOutgoingTranslation("123", message, () => true);
     e.pending.resolve("Hello"); assert.equal(await sending, undefined); assert.equal(detected, 1);
-    assert.equal(e.requests[0][1], "en");
+    assert.equal(e.requests[0][1].targetLang, "en");
 });
 
 test("stopping or timing out Auto detection cancels the send and the detection request", async t => {
@@ -237,7 +237,7 @@ test("unchanged responses remain hidden for reading; actual outgoing API errors 
     const e = environment();
     e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
     const { safeTranslate } = e.load("api/translate.ts");
-    assert.equal(await safeTranslate("Привет", "ru", "gemini", { gemini: "key", deepseek: "" }, "123", ""), null);
+    assert.equal(await safeTranslate("Привет", { targetLang: "ru", engine: "gemini", channelId: "123", messageId: "" }), null);
     const f = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini", geminiApiKey: "key", channelList: [{ id: "123", lang: "ru" }] });
     Object.assign(f.mocks["@webpack/common"], { DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "Привет" } });
     const notices = []; f.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };

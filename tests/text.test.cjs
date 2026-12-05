@@ -18,7 +18,7 @@ test("translation ignores legacy glossary settings and preserves tokens and cust
     const { safeTranslate } = e.load("api/translate.ts");
     const text = "hello <@123> https://example.test \u0060code\u0060";
     for (const engine of ["gemini", "deepseek"]) {
-        assert.equal(await safeTranslate(text, "ko", engine, { gemini: "key", deepseek: "" }, "123", "", "keep tone"), "translated:" + text);
+        assert.equal(await safeTranslate(text, { targetLang: "ko", engine: engine, channelId: "123", messageId: "", customPrompt: "keep tone" }), "translated:" + text);
     }
     assert.deepEqual(received, [
         { text: "hello [token0] [token1] [token2]", prompt: "keep tone" },
@@ -69,21 +69,21 @@ test("literal placeholders survive token restoration without becoming links", as
  for(const engine of ["gemini","deepseek"]){
  const e=environment(),{safeTranslate}=e.load("api/translate.ts");
  const source="Keep [token0] and [token1] and [ TOKEN2 ] with https://example.test";
- assert.equal(await safeTranslate(source,"ko",engine,{gemini:"key",deepseek:"key"},"123",""),"translated:"+source);
+ assert.equal(await safeTranslate(source, { targetLang: "ko", engine: engine, channelId: "123", messageId: "" }),"translated:"+source);
  }
 });
 
 test("appearance filters preserve code contents while removing outside mentions and emojis", async () => {
  const e=environment({hideEmojis:true,hideMentions:true});
  const source='Read '+String.fromCharCode(96)+'😀 <@123>'+String.fromCharCode(96)+' <@456> 😀';
- const result=await e.load("api/translate.ts").safeTranslate(source,"ko","gemini",{gemini:"key",deepseek:""},"123","");
+ const result=await e.load("api/translate.ts").safeTranslate(source, { targetLang: "ko", engine: "gemini", channelId: "123", messageId: "" });
  assert.ok(result.includes(String.fromCharCode(96)+'😀 <@123>'+String.fromCharCode(96))); assert.equal(result.includes('<@456>'),false);
 });
 
 test("damaged protected tokens reject translations instead of silently losing or duplicating links", async () => {
  for(const response of ['translated','translated [token0] [token0]','translated [token9]']){
  const e=environment(); e.mocks["api/batch.ts"].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:response}));
- await assert.rejects(e.load('api/translate.ts').safeTranslate('Visit https://example.test','ko','gemini',{gemini:'key',deepseek:''},'123',''),/protected content/);
+ await assert.rejects(e.load('api/translate.ts').safeTranslate('Visit https://example.test', { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '' }),/protected content/);
  }
 });
 
@@ -92,7 +92,7 @@ test("quoted handles skip translation without skipping actual quoted prose", asy
  e.mocks["api/batch.ts"].translateBatch=async({messages})=>{requests++;return messages.map(m=>({id:m.id,text:'translated'}));};
  const {safeTranslate}=e.load('api/translate.ts');
  for(const text of ['"@game"','  "@game"  ','“@game”','‘@game’',String.fromCharCode(39)+'@game'+String.fromCharCode(39)]){
- assert.equal(shouldTranslate(text,'ko'),false);assert.equal(await safeTranslate(text,'ko','gemini',{gemini:'key',deepseek:''},'123',''),null);
+ assert.equal(shouldTranslate(text,'ko'),false);assert.equal(await safeTranslate(text, { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '' }),null);
  }
  assert.equal(requests,0);
  for(const text of ['"hello"','"@game" hello','hello "@game"','"@game hello"'])assert.equal(shouldTranslate(text,'ko'),true);
@@ -101,7 +101,7 @@ test("quoted handles skip translation without skipping actual quoted prose", asy
 test("plain handles are skipped alone and preserved inside translated sentences", async () => {
  const e=environment(),{shouldTranslate}=e.load('utils/message.ts');
  for(const text of ['@game','"@game"','@game @friend','@게임','(@game)!'])assert.equal(shouldTranslate(text,'ko'),false);
- const result=await e.load('api/translate.ts').safeTranslate('hello @game and @friend','ko','gemini',{gemini:'key',deepseek:''},'123','');
+ const result=await e.load('api/translate.ts').safeTranslate('hello @game and @friend', { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '' });
  assert.equal(result,'translated:hello @game and @friend');
  assert.equal(shouldTranslate('hello @game','ko'),true);
 });
@@ -109,7 +109,7 @@ test("plain handles are skipped alone and preserved inside translated sentences"
 test("game mentions retain raw identity for Discord native rendering", async () => {
  const e=environment(),{safeTranslate}=e.load('api/translate.ts');
  const source='<@$425438403819995145> hello';
- assert.equal(await safeTranslate(source,'ko','gemini',{gemini:'key',deepseek:''},'123',''),'translated:'+source);
+ assert.equal(await safeTranslate(source, { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '' }),'translated:'+source);
  assert.equal(e.load('utils/message.ts').shouldTranslate('"<@$425438403819995145>"','ko'),false);
  await e.load('utils/cache.ts').TranslationCache.getInstance().flush();
 });

@@ -46,7 +46,7 @@ test("failed messages retry once per click and replace their error with a succes
     second.resolve("안녕하세요"); await tick();
     const succeeded = runner.render(); assert.equal(succeeded.error, null); assert.equal(succeeded.translatedText, "안녕하세요");
     succeeded.retry(); runner.render(); assert.equal(requests.length, 2);
-    assert.deepEqual(requests.map(args => args[5]), ["123456789012345678", "123456789012345678"]);
+    assert.deepEqual(requests.map(args => args[1].messageId), ["123456789012345678", "123456789012345678"]);
     assert.equal(cache.peek("v3:123:other"), "already translated"); await cache.flush(); runner.unmount();
 });
 
@@ -94,5 +94,5 @@ test("channel retry events retry failures only and ignore other channels and suc
 
 test("empty work never marks content as unchanged", async () => {
  const e=environment();let marks=0;e.mocks["api/batch.ts"].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:''}));
- assert.equal(await e.load('api/translate.ts').safeTranslate('hello','ko','gemini',{gemini:'key',deepseek:''},'123','',undefined,false,()=>marks++),null);assert.equal(marks,0);
+ assert.equal(await e.load('api/translate.ts').safeTranslate('hello', { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '', outgoing: false, onUnchanged: ()=>marks++ }),null);assert.equal(marks,0);
 });

@@ -9,10 +9,11 @@ import { Message } from "@vencord/discord-types";
 import { findCssClassesLazy } from "@webpack";
 import { Parser, UserStore } from "@webpack/common";
 
+import { providerOf } from "../api/providers";
 import { useMessageVisibility } from "../hooks/useMessageVisibility";
 import { useTranslationExecution } from "../hooks/useTranslationExecution";
 import { pluginStarted } from "../index";
-import { getChannelConfig, settings } from "../settings";
+import { effectiveEngine, getChannelConfig, providerTarget, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { getCacheKey } from "../utils/hash";
 import { CUSTOM_EMOJI, resolveReadingLanguage, shouldTranslate, UNICODE_EMOJI, URL } from "../utils/message";
@@ -30,11 +31,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         hideOriginal,
         showSeparator,
         translationColor,
-        translationEngine = "gemini",
         targetLang = "auto",
-        geminiApiKey,
-        deepseekApiKey,
-        openaiApiKey,
         skipOwnMessages,
         hideEmojis,
         _cacheVersion
@@ -70,7 +67,8 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     const skipMessage = isOwnMessage || isOptimistic || !message.content;
     const shouldTranslateContent = !skipMessage && shouldTranslate(message.content, resolvedTarget);
 
-    const activeEngine = !config?.engine || config.engine === "default" ? translationEngine : config.engine;
+    const activeEngine = effectiveEngine(config);
+    const provider = providerOf(activeEngine);
 
     const cache = TranslationCache.getInstance();
     const displayed = cache.getDisplayed(message.channel_id, message.id, message.content, resolvedTarget);
@@ -96,9 +94,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         shouldTranslateContent,
         allowed,
         skipMessage,
-        geminiApiKey,
-        deepseekApiKey,
-        openaiApiKey,
+        apiKey: provider ? providerTarget(provider).apiKey : "",
         cachedTranslated,
         cacheRevision: _cacheVersion
     });

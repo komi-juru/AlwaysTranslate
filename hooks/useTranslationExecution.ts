@@ -20,9 +20,8 @@ interface UseTranslationExecutionProps {
     shouldTranslateContent: boolean;
     allowed: boolean;
     skipMessage: boolean;
-    geminiApiKey?: string;
-    deepseekApiKey?: string;
-    openaiApiKey?: string;
+    /** The active provider's API key; a new key retries messages that failed. */
+    apiKey?: string;
     cachedTranslated: string | undefined;
     cacheRevision: number;
 }
@@ -40,9 +39,7 @@ export function useTranslationExecution({
     shouldTranslateContent,
     allowed,
     skipMessage,
-    geminiApiKey,
-    deepseekApiKey,
-    openaiApiKey,
+    apiKey,
     cachedTranslated,
     cacheRevision
 }: UseTranslationExecutionProps) {
@@ -100,17 +97,10 @@ export function useTranslationExecution({
             const isCurrent = cache.generationGuard();
             let promise = cache.getPending(cacheKey, content);
             if (!promise) {
-                promise = safeTranslate(
-                    content,
-                    resolvedTarget,
-                    currentEngine,
-                    { gemini: geminiApiKey || "", deepseek: deepseekApiKey || "", openai: openaiApiKey || "" },
-                    channelId,
-                    messageId,
-                    undefined,
-                    false,
-                    () => { if (isCurrent()) cache.set(cacheKey, "", currentEngine); }
-                );
+                promise = safeTranslate(content, {
+                    targetLang: resolvedTarget, engine: currentEngine, channelId, messageId,
+                    onUnchanged: () => { if (isCurrent()) cache.set(cacheKey, "", currentEngine); }
+                });
                 cache.setPending(cacheKey, content, promise);
             }
 
@@ -149,9 +139,7 @@ export function useTranslationExecution({
         allowed,
         resolvedTarget,
         currentEngine,
-        geminiApiKey,
-        deepseekApiKey,
-        openaiApiKey,
+        apiKey,
         skipMessage,
         shouldTranslateContent,
         cachedTranslated,

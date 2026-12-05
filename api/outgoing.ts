@@ -7,7 +7,7 @@
 import type { MessageObject } from "@api/MessageEvents";
 import { ComponentDispatch, DraftStore, DraftType, ReactDOM, SelectedChannelStore } from "@webpack/common";
 
-import { getChannelConfig, settings } from "../settings";
+import { effectiveEngine, getChannelConfig, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
 import { isAlreadyInLanguage, shouldTranslate } from "../utils/message";
 import { showTranslationToast } from "../utils/toast";
@@ -71,9 +71,8 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
         return;
     }
 
-    const { translationEngine, geminiApiKey, deepseekApiKey, openaiApiKey } = settings.store;
     let targetLang = config?.lang || "auto";
-    const engine = !config?.engine || config.engine === "default" ? translationEngine : config.engine;
+    const engine = effectiveEngine(config);
     if (engine === "disable") return;
     if (targetLang === "auto" && !shouldTranslate(message.content, "und")) return;
     if (isAlreadyInLanguage(message.content, targetLang, true)) return;
@@ -104,9 +103,9 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
             if (isAlreadyInLanguage(original, targetLang, true)) return;
             if (!shouldTranslate(original, targetLang)) return;
         }
-        const result = await safeTranslate(original, targetLang, engine,
-            { gemini: geminiApiKey, deepseek: deepseekApiKey, openai: openaiApiKey },
-            channelId, undefined, config?.outgoingCustomPrompt?.trim() || "", true);
+        const result = await safeTranslate(original, {
+            targetLang, engine, channelId, customPrompt: config?.outgoingCustomPrompt?.trim() || "", outgoing: true
+        });
         if (!isActive() || token.signal.aborted) return { cancel: true };
         if (!result) {
             showTranslationToast("Translation failed. Your message was not sent.");

@@ -18,7 +18,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 
 function environment(extra = {}) {
-    const store = { geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
+    const store = { geminiApiKey: "key", deepseekApiKey: "key", geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
     const native = {};
     const dataStore = { values: new Map(), get: async key => dataStore.values.get(key), set: async (key, value) => { dataStore.values.set(key, structuredClone(value)); } };
     const mocks = {
@@ -67,7 +67,12 @@ function environment(extra = {}) {
 
 function task(id, text = id, messageId = "123456789012345678") {
     const result = deferred();
-    return { id, text, messageId, channelId: "123", targetLang: "ko", apiKey: "key", engine: "gemini", dmPrompt: "", resolve: result.resolve, result: result.promise };
+    // A failed task resolves to "" here, so tests can await `result` for both outcomes.
+    return {
+        id, text, messageId, channelId: "123", targetLang: "ko", dmPrompt: "",
+        target: { provider: "gemini", apiKey: "key", model: "gemini-a", endpoint: "" },
+        resolve: result.resolve, reject: () => result.resolve(""), result: result.promise
+    };
 }
 
 function outgoingEnvironment() {

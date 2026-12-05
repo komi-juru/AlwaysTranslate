@@ -73,7 +73,7 @@ test("Gemini errors and quota failures do not cancel an active DeepSeek batch", 
             signal = abort; return deepseek.promise;
         };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
-        const a = task("a"), b = task("b"); b.engine = "deepseek";
+        const a = task("a"), b = task("b"); b.target = { ...b.target, provider: "deepseek" };
         worker.enqueue(a); worker.enqueue(b); worker.flushNow();
         assert.equal(await a.result, ""); await tick(); assert.equal(signal.aborted, false); assert.equal(worker.registry.has("b"), true);
         deepseek.resolve([{ id: "b", text: "DeepSeek succeeded" }]);
@@ -112,7 +112,7 @@ test("repeated DeepSeek 429 failures issue only one network request across chann
     const e = environment(); delete e.mocks["api/batch.ts"]; let calls = 0;
     e.native.batChatFetch = async () => { calls++; return { ok: false, status: 429, retryAfter: "60", data: '{"error":{"message":"rate limit"}}' }; };
     const { safeTranslate } = e.load("api/translate.ts");
-    for (const channel of ["1", "2", "3"]) await assert.rejects(safeTranslate("hello", "ko", "deepseek", { gemini: "", deepseek: "key" }, channel, ""), /rate limit/i);
+    for (const channel of ["1", "2", "3"]) await assert.rejects(safeTranslate("hello", { targetLang: "ko", engine: "deepseek", channelId: channel, messageId: "" }), /rate limit/i);
     assert.equal(calls, 1);
 });
 
@@ -239,7 +239,7 @@ test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", as
         return { ok: true, status: 200, data: JSON.stringify({ choices: [{ message: { content } }] }) };
     };
     const { safeTranslate } = e.load("api/translate.ts");
-    assert.equal(await safeTranslate("hello", "ko", "openai", { openai: "sk-test" }, "123", ""), "안녕");
+    assert.equal(await safeTranslate("hello", { targetLang: "ko", engine: "openai", channelId: "123", messageId: "" }), "안녕");
     assert.equal(call.endpoint, "https://api.openai.com/v1/chat/completions"); assert.equal(call.key, "sk-test");
     assert.equal(call.payload.model, "gpt-5.6-luna"); assert.equal(call.payload.reasoning_effort, "low");
     assert.equal(call.payload.max_tokens, undefined); assert.equal(call.payload.temperature, undefined); assert.equal(call.payload.thinking, undefined);

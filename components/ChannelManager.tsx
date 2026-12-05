@@ -11,9 +11,10 @@ import { ChannelStore, GuildStore, SearchableSelect, TextInput, UserStore, useSt
 import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "../constants";
 import {
     addChannel as addCh,
+    effectiveEngine,
     removeChannel as removeCh,
     settings,
-    updateChannel,
+    updateChannel
 } from "../settings";
 import { Logger } from "../utils/logger";
 import { showTranslationToast } from "../utils/toast";
@@ -29,7 +30,8 @@ export interface PartialChannel {
 
 export function ChannelManager() {
     const [selectedChannel, setSelectedChannel] = useState<string | undefined>();
-    const { channelList: channels = [], translationMode = "global", translationEngine = "gemini" } = settings.use(["channelList", "translationMode", "translationEngine"]);
+    // translationEngine is subscribed to so channels that follow the default re-render when it changes.
+    const { channelList: channels = [], translationMode = "global" } = settings.use(["channelList", "translationMode", "translationEngine"]);
 
     const activeChannels = [...channels];
 
@@ -183,7 +185,7 @@ export function ChannelManager() {
                 <Expandable key={guildId} header={<>{group.guildName} <span className={cl("muted")}>· {group.channels.length}</span></>}>
                     <div className={cl("stack")}>
                         {group.channels.map(ch => {
-                            const engine = !ch.engine || ch.engine === "default" ? translationEngine : ch.engine;
+                            const engine = effectiveEngine(ch);
                             const engineName = GLOBAL_ENGINE_OPTIONS.find(option => option.value === engine)?.label ?? engine;
                             const language = LANGUAGES.find(option => option.value === (ch.lang ?? "auto"))?.label ?? ch.lang;
                             return (

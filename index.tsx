@@ -13,7 +13,7 @@ import definePlugin from "@utils/types";
 
 import { loadDailyLocks } from "./api/backoff";
 import { handleOutgoingTranslation, resetOutgoingTranslations } from "./api/outgoing";
-import { resetTranslationQueues } from "./api/translate";
+import { resetAllWorkers } from "./api/worker";
 import { ApiKeysManager } from "./components/ApiKeyInput";
 import { ChannelManager } from "./components/ChannelManager";
 import { ClearCacheButton } from "./components/ClearCacheButton";
@@ -59,7 +59,7 @@ export default definePlugin({
 
     async start() {
         const generation = ++lifecycleGeneration;
-        resetTranslationQueues();
+        resetAllWorkers();
         normalizeTranslationEngines();
         await Promise.all([TranslationCache.getInstance().init(), loadDailyLocks()]);
         if (generation !== lifecycleGeneration) return;
@@ -72,7 +72,7 @@ export default definePlugin({
         resetOutgoingTranslations();
         pluginStarted = false;
         TranslationCache.getInstance().flush();
-        resetTranslationQueues();
+        resetAllWorkers();
         removeMessageAccessory("AlwaysTranslate");
 
         // Restore any hidden original messages

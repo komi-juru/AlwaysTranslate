@@ -28,7 +28,7 @@ test("hung AI requests abort at the task deadline and ignore late completion", a
         e.mocks["api/batch.ts"].translateBatch = (_, abort) => { signal = abort; return pending.promise; };
         const workers = e.load("api/worker.ts");
         const worker = new workers.AiChannelWorker("123");
-        const job = task(engine); job.engine = engine; worker.enqueue(job); worker.flushNow(); await tick();
+        const job = task(engine); job.target = { ...job.target, provider: engine }; worker.enqueue(job); worker.flushNow(); await tick();
         t.mock.timers.tick(20000); assert.equal(signal.aborted, false);
         t.mock.timers.tick(39999); assert.equal(signal.aborted, false);
         t.mock.timers.tick(1); assert.equal(await job.result, ""); assert.ok(signal.aborted);
@@ -74,7 +74,7 @@ test("queued requests retain their model and complete custom prompt after settin
     const e = environment({ channelList: [{ id: "123", aiCustomPrompt: "formal|||keep names" }] }); let received;
     e.mocks["api/batch.ts"].translateBatch = async request => { received = request; return request.messages.map(m => ({ id: m.id, text: "result" })); };
     const { translate } = e.load("api/translate.ts");
-    const result = translate("123", "123456789012345678", "hello", "ko", "gemini", { gemini: "key", deepseek: "" });
+    const result = translate("hello", { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: "gemini" });
     e.store.geminiModel = "changed-model";
     e.load("api/worker.ts").aiWorkers.get("123").flushNow();
     assert.equal(await result, "result"); assert.equal(received.customPrompt, "formal|||keep names"); assert.equal(received.target.model, "gemini-a");
@@ -93,7 +93,7 @@ test("AI engines have separate bounded concurrency and cancelled waiters release
     const jobs = workers.map((w, i) => { const job = task("job" + i); w.enqueue(job); w.flushNow(); return job; });
     await tick(); assert.equal(geminiActive, 2);
     workers[2].reset(); assert.equal(await jobs[2].result, "");
-    const separate = new AiChannelWorker("5"), other = task("deepseek"); other.engine = "deepseek";
+    const separate = new AiChannelWorker("5"), other = task("deepseek"); other.target = { ...other.target, provider: "deepseek" };
     separate.enqueue(other); separate.flushNow(); assert.equal(await other.result, "independent"); assert.equal(deepseekCalls, 1);
     held.resolve(); assert.deepEqual(await Promise.all(jobs.map(j => j.result)), ["done", "done", "", "done"]);
     assert.equal(peak, 2); await tick(); assert.equal(geminiActive, 0);
@@ -117,10 +117,10 @@ test("API failures propagate through the worker to message retries, including re
         const e = environment(); if (handled) e.mocks["api/notify.ts"].reportTranslationError = () => {};
         e.mocks["api/batch.ts"].translateBatch = async () => { throw Error("Invalid API key"); };
         const { safeTranslate } = e.load("api/translate.ts");
-        await assert.rejects(safeTranslate("hello", "ko", "gemini", { gemini: "key", deepseek: "" }, "123", ""), /Invalid API key/);
+        await assert.rejects(safeTranslate("hello", { targetLang: "ko", engine: "gemini", channelId: "123", messageId: "" }), /Invalid API key/);
         await tick(); assert.equal(e.load("api/worker.ts").aiWorkers.size, 0);
         e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: "translated" }));
-        assert.equal(await safeTranslate("hello", "ko", "gemini", { gemini: "key", deepseek: "" }, "123", ""), "translated");
+        assert.equal(await safeTranslate("hello", { targetLang: "ko", engine: "gemini", channelId: "123", messageId: "" }), "translated");
     }
 });
 
@@ -129,7 +129,7 @@ test("worker deadlines expose a timeout reason and release the request slot", as
     const e = environment(); let signal;
     e.mocks["api/batch.ts"].translateBatch = (_, abort) => { signal = abort; return new Promise(() => {}); };
     const { safeTranslate } = e.load("api/translate.ts");
-    const translating = safeTranslate("hello", "ko", "gemini", { gemini: "key", deepseek: "" }, "123", "");
+    const translating = safeTranslate("hello", { targetLang: "ko", engine: "gemini", channelId: "123", messageId: "" });
     const rejected = assert.rejects(translating, /timed out/); await tick();
     t.mock.timers.tick(60000); await rejected; await tick(); assert.equal(signal.aborted, true);
     assert.equal(e.load("api/worker.ts").aiWorkers.size, 0);
@@ -152,7 +152,7 @@ test("workers cap each API batch at 6000 characters for both AI engines", async 
         };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
         const tasks = [task("a", "a".repeat(4000)), task("b", "b".repeat(4000)), task("c", "c".repeat(4000))];
-        tasks.forEach(job => { job.engine = engine; worker.enqueue(job); }); worker.flushNow();
+        tasks.forEach(job => { job.target = { ...job.target, provider: engine }; worker.enqueue(job); }); worker.flushNow();
         assert.deepEqual(await Promise.all(tasks.map(job => job.result)), ["done", "done", "done"]);
         assert.equal(requests.length, 3); assert.ok(requests.every(batch => batch.reduce((sum, m) => sum + m.text.length, 0) <= 6000));
     }
@@ -167,7 +167,7 @@ test("long message translations reassemble in source order and retain code and l
         };
         const { safeTranslate } = e.load("api/translate.ts");
         const text = "a".repeat(3500) + "\n\n" + "b".repeat(3500) + "\n" + "c".repeat(3500) + " \u0060code stays lowercase\u0060 https://example.test/path";
-        const result = await safeTranslate(text, "ko", engine, { gemini: "key", deepseek: "key" }, "123", "", "keep tone");
+        const result = await safeTranslate(text, { targetLang: "ko", engine: engine, channelId: "123", messageId: "", customPrompt: "keep tone" });
         const expected = "A".repeat(3500) + "\n\n" + "B".repeat(3500) + "\n" + "C".repeat(3500) + " \u0060code stays lowercase\u0060 https://example.test/path";
         assert.equal(result, expected); assert.ok(batches.length >= 2);
         assert.ok(batches.every(batch => batch.reduce((sum, m) => sum + m.text.length, 0) <= 6000));
@@ -181,8 +181,7 @@ test("a failed long-message fragment rejects the complete translation without re
         return messages.map(m => ({ id: m.id, text: "partial translation" }));
     };
     const { safeTranslate } = e.load("api/translate.ts");
-    await assert.rejects(safeTranslate("a".repeat(4000) + "\n\n" + "b".repeat(4000), "ko", "gemini",
-        { gemini: "key", deepseek: "" }, "123", ""), /second fragment failed/);
+    await assert.rejects(safeTranslate("a".repeat(4000) + "\n\n" + "b".repeat(4000), { targetLang: "ko", engine: "gemini", channelId: "123", messageId: "" }), /second fragment failed/);
     assert.equal(calls, 2); await tick(); assert.equal(e.load("api/worker.ts").aiWorkers.size, 0);
 });
 
@@ -255,7 +254,7 @@ test("work arriving during a failed batch remains queued and can run", async () 
     e.mocks["api/batch.ts"].translateBatch = ({ target, messages }) => target.provider === "gemini" ? failing.promise
         : Promise.resolve(messages.map(m => ({ id: m.id, text: "translated:" + m.text })));
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
-    const first = task("first"), next = task("next"); next.engine = "deepseek";
+    const first = task("first"), next = task("next"); next.target = { ...next.target, provider: "deepseek" };
     worker.enqueue(first); worker.flushNow(); await tick(); worker.enqueue(next);
     failing.reject(Error("Gemini failed")); assert.equal(await first.result, ""); await tick();
     assert.equal(worker.registry.has("next"), true); worker.flushNow();
@@ -270,7 +269,7 @@ test("an unavailable error notification cannot strand queued translations", asyn
         return messages.map(m => ({ id: m.id, text: "translated:" + m.text }));
     };
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
-    const a = task("a"), b = task("b"); b.engine = "deepseek";
+    const a = task("a"), b = task("b"); b.target = { ...b.target, provider: "deepseek" };
     worker.enqueue(a); worker.enqueue(b); worker.flushNow();
     assert.deepEqual(await Promise.all([a.result, b.result]), ["", "translated:b"]);
     await tick(); assert.equal(worker.state, "IDLE"); assert.equal(worker.registry.size, 0);
@@ -303,9 +302,9 @@ test("a failed long translation cancels only its own remaining chunks for both e
             return Promise.resolve(args[0].messages.map(m => ({ id: m.id, text: "other translated" })));
         };
         const { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
-        const long = translate("123", "123456789012345678", "x".repeat(30000), "ko", engine, { gemini: "key", deepseek: "key" });
+        const long = translate("x".repeat(30000), { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: engine });
         const failed = assert.rejects(long, /first chunk failed/);
-        const other = translate("123", "123456789012345678", "other", "ko", engine, { gemini: "key", deepseek: "key" });
+        const other = translate("other", { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: engine });
         workers.aiWorkers.get("123").flushNow(); await tick(); assert.equal(requests.length, 2);
         first.reject(Error("first chunk failed")); await failed; await tick();
         assert.equal(await other, "other translated"); assert.equal(requests.length, 3);
@@ -333,7 +332,7 @@ test("empty chunk results cancel sibling chunks without waiting for a hung reque
     const e = environment(), first = deferred(), requests = [];
     e.mocks["api/batch.ts"].translateBatch = (...args) => { requests.push(args); return requests.length === 1 ? first.promise : new Promise(() => {}); };
     const { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
-    const result = translate("123", "", "x".repeat(18000), "ko", "gemini", { gemini: "key", deepseek: "" });
+    const result = translate("x".repeat(18000), { channelId: "123", messageId: "", targetLang: "ko", engine: "gemini" });
     const failed = assert.rejects(result, /no result/);
     await tick(); first.resolve(requests[0][0].messages.map(m => ({ id: m.id, text: "" }))); await failed; await tick();
     assert.equal(requests.length, 2); assert.equal(requests[1][1].aborted, true); assert.equal(workers.aiWorkers.size, 0);
@@ -344,7 +343,7 @@ test("a chunk deadline cancels its siblings and releases all worker state", asyn
     const e = environment(), signals = [];
     e.mocks["api/batch.ts"].translateBatch = (_, signal) => { signals.push(signal); return new Promise(() => {}); };
     const { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
-    const result = translate("123", "", "x".repeat(30000), "ko", "gemini", { gemini: "key", deepseek: "" });
+    const result = translate("x".repeat(30000), { channelId: "123", messageId: "", targetLang: "ko", engine: "gemini" });
     const failed = assert.rejects(result, /timed out/); await tick();
     t.mock.timers.tick(60000); await failed; await tick();
     assert.equal(signals.length, 2); assert.ok(signals.every(signal => signal.aborted)); assert.equal(workers.aiWorkers.size, 0);
@@ -352,6 +351,6 @@ test("a chunk deadline cancels its siblings and releases all worker state", asyn
 
 test("resetting a grouped translation retains the existing empty-result cancellation behavior", async () => {
     const e = environment(), { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
-    const result = translate("123", "123456789012345678", "x".repeat(18000), "ko", "gemini", { gemini: "key", deepseek: "" });
+    const result = translate("x".repeat(18000), { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: "gemini" });
     workers.resetAllWorkers(); assert.equal(await result, ""); assert.equal(workers.aiWorkers.size, 0);
 });

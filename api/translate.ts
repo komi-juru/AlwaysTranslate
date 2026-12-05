@@ -7,137 +7,101 @@
 import { getChannelConfig, providerTarget, settings } from "../settings";
 import { splitTranslationText } from "../utils/batching";
 import { IS_CUSTOM_EMOJI, IS_USER_MENTION, PROTECTED_CONTENT, shouldTranslate, UNICODE_EMOJI } from "../utils/message";
-import { type Provider, providerOf } from "./providers";
+import { providerOf } from "./providers";
+import { AiChannelWorker, aiWorkers } from "./worker";
 
-type ApiKeys = Partial<Record<Provider, string>>;
-import { AiChannelWorker, aiWorkers, resetAllWorkers } from "./worker";
+export interface TranslateRequest {
+    targetLang: string;
+    /** Engine setting value, e.g. "gemini". */
+    engine: string;
+    channelId?: string;
+    /** Empty for text that is not a sent message (outgoing drafts); such text is sent without waiting for a batch. */
+    messageId?: string;
+    /** Overrides the channel's incoming translation preferences. */
+    customPrompt?: string;
+}
 
-export function resetTranslationQueues() {
-    resetAllWorkers();
+export interface SafeTranslateRequest extends TranslateRequest {
+    /** Text the user is about to send: emojis and mentions are always kept, and unchanged text is returned as is. */
+    outgoing?: boolean;
+    /** Called when the model returned the text unchanged (it was already in the target language). */
+    onUnchanged?(): void;
 }
 
 /**
- * Unified translation entry point with concurrency control.
+ * Translates message text, keeping mentions, links, code and emojis out of the model's hands.
+ * Returns null when there is nothing to translate or no result, and the translated text otherwise.
  */
-export async function translate(
-    channelId: string,
-    messageId: string,
-    text: string,
-    targetLang: string,
-    engine: string,
-    apiKeys: ApiKeys,
-    customPrompt?: string
-): Promise<string> {
+export async function safeTranslate(content: string, request: SafeTranslateRequest): Promise<string | null> {
+    const { targetLang, outgoing = false, onUnchanged } = request;
+    if (!shouldTranslate(content, targetLang)) return null;
+
+    const { text, tokens } = tokenizeText(content.trim(), !outgoing && settings.store.hideEmojis, !outgoing && settings.store.hideMentions);
+    const result = await translate(text, request);
+    if (!result) return null;
+    if (result === text) {
+        if (!outgoing) onUnchanged?.();
+        return outgoing ? content : null;
+    }
+    return restoreTokens(result, tokens);
+}
+
+/**
+ * Queues text for translation on its channel's worker. Long text is split into chunks that are translated
+ * together and reassembled; if any chunk fails, the whole text fails. Returns "" when there is no result.
+ */
+export async function translate(text: string, request: TranslateRequest): Promise<string> {
+    const { channelId = "", messageId = "" } = request;
     const parts = splitTranslationText(text);
     const groupId = parts.length > 1 ? crypto.randomUUID() : undefined;
-    const requests = parts.map(part => part.text.trim() ? translateChunk(channelId, messageId, part.text,
-        targetLang, engine, apiKeys, customPrompt, groupId) : Promise.resolve(part.text));
+    const results = parts.map(part => part.text.trim() ? translateChunk(part.text, request, groupId) : Promise.resolve(part.text));
+    // Outgoing text is waited on by the sender, so it skips the batching window.
     if (!messageId) aiWorkers.get(channelId)?.flushNow();
-    const results = await Promise.all(requests);
-    if (results.some((result, index) => !result && parts[index].text.trim())) return "";
-    return results.map((result, index) => result + parts[index].separator).join("");
+    const translated = await Promise.all(results);
+    if (translated.some((result, index) => !result && parts[index].text.trim())) return "";
+    return translated.map((result, index) => result + parts[index].separator).join("");
 }
 
-async function translateChunk(
-    channelId: string,
-    messageId: string,
-    text: string,
-    targetLang: string,
-    engine: string,
-    apiKeys: ApiKeys,
-    customPrompt?: string,
-    groupId?: string
-): Promise<string> {
-    const provider = providerOf(engine);
-    if (provider) {
-        const engineKey = apiKeys[provider] ?? "";
-        const { model, endpoint } = providerTarget(provider);
+function translateChunk(text: string, request: TranslateRequest, groupId?: string): Promise<string> {
+    const provider = providerOf(request.engine);
+    if (!provider) return Promise.resolve("");
+    const { channelId = "", messageId = "", targetLang } = request;
+    const dmPrompt = request.customPrompt ?? getChannelConfig(channelId).config?.aiCustomPrompt ?? "";
 
-        const result = await new Promise<string>((resolve, reject) => {
-            const { config } = getChannelConfig(channelId);
-            const dmPrompt = customPrompt ?? config?.aiCustomPrompt ?? "";
-
-            if (!aiWorkers.has(channelId)) {
-                aiWorkers.set(channelId, new AiChannelWorker(channelId));
-            }
-
-            const worker = aiWorkers.get(channelId)!;
-            const taskId = crypto.randomUUID();
-            worker.enqueue({
-                id: taskId, groupId, messageId, channelId, text, resolve, reject, targetLang, apiKey: engineKey, engine, dmPrompt,
-                model, endpoint
-            });
-        });
-
-        return result;
-    }
-
-    // Default fallback (should not be reached unless engine is unknown)
-    return Promise.resolve("");
+    let worker = aiWorkers.get(channelId);
+    if (!worker) aiWorkers.set(channelId, worker = new AiChannelWorker(channelId));
+    return new Promise<string>((resolve, reject) => worker.enqueue({
+        id: crypto.randomUUID(), groupId, messageId, channelId, text, targetLang, dmPrompt,
+        // Resolved now, so a queued request keeps the settings it was made with.
+        target: providerTarget(provider),
+        resolve, reject
+    }));
 }
 
+// ─── Protected content ───
 
-
-// --- Tokenizer Helpers ---
-
-function tokenizeText(text: string, hideEmojis: boolean, hideMentions: boolean): { textToTranslate: string, tokens: string[] } {
+/** Swaps mentions, links, code and custom emojis for `[tokenN]` placeholders the model must leave alone. */
+function tokenizeText(text: string, hideEmojis: boolean, hideMentions: boolean): { text: string; tokens: string[]; } {
     const tokens: string[] = [];
-    let textToTranslate = text.replace(PROTECTED_CONTENT, match => {
+    let result = text.replace(PROTECTED_CONTENT, match => {
         if (hideMentions && IS_USER_MENTION.test(match)) return "";
         if (hideEmojis && IS_CUSTOM_EMOJI.test(match)) return "";
-        const id = tokens.length;
         tokens.push(match);
-        return `[token${id}]`;
+        return `[token${tokens.length - 1}]`;
     });
-    if (hideEmojis) textToTranslate = textToTranslate.replace(UNICODE_EMOJI, "");
-
-    return { textToTranslate, tokens };
+    if (hideEmojis) result = result.replace(UNICODE_EMOJI, "");
+    return { text: result, tokens };
 }
 
+/** Puts the protected content back; a missing, duplicated or unknown placeholder fails the translation. */
 function restoreTokens(text: string, tokens: string[]): string {
     const seen = new Set<number>();
-    const restored = text.replace(/\[\s*token(\d+)\s*\]/gi, (match, idStr) => {
-        const id = parseInt(idStr, 10);
+    const restored = text.replace(/\[\s*token(\d+)\s*\]/gi, (_, index: string) => {
+        const id = parseInt(index, 10);
         if (tokens[id] === undefined || seen.has(id)) throw new Error("Invalid translation: damaged protected content");
         seen.add(id);
         return tokens[id];
     });
     if (seen.size !== tokens.length) throw new Error("Invalid translation: missing protected content");
     return restored;
-}
-
-export async function safeTranslate(
-    content: string,
-    targetLang: string,
-    engine: string,
-    apiKeys: ApiKeys,
-    channelId?: string,
-    messageId?: string,
-    customPrompt?: string,
-    outgoing = false,
-    onUnchanged?: () => void
-): Promise<string | null> {
-    if (!shouldTranslate(content, targetLang)) return null;
-
-    // 1. Tokenize (Extract mentions, code blocks, emojis)
-    const { textToTranslate, tokens } = tokenizeText(content.trim(), !outgoing && settings.store.hideEmojis, !outgoing && settings.store.hideMentions);
-
-    const result = await translate(
-        channelId || "",
-        messageId || "",
-        textToTranslate,
-        targetLang,
-        engine,
-        apiKeys,
-        customPrompt
-    );
-
-    if (!result) return null;
-    if (result === textToTranslate) {
-        if (!outgoing) onUnchanged?.();
-        return outgoing ? content : null;
-    }
-
-    // Restore tokens
-    return restoreTokens(result, tokens);
 }
