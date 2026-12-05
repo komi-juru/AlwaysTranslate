@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { getChannelConfig, settings } from "../settings";
+import { getChannelConfig, providerTarget, settings } from "../settings";
 import { splitTranslationText } from "../utils/batching";
 import { IS_CUSTOM_EMOJI, IS_USER_MENTION, PROTECTED_CONTENT, shouldTranslate, UNICODE_EMOJI } from "../utils/message";
-import { type ApiKeys, providerConfig, providerOf } from "./providers";
+import { type Provider, providerOf } from "./providers";
+
+type ApiKeys = Partial<Record<Provider, string>>;
 import { AiChannelWorker, aiWorkers, resetAllWorkers } from "./worker";
 
 export function resetTranslationQueues() {
@@ -49,7 +51,7 @@ async function translateChunk(
     const provider = providerOf(engine);
     if (provider) {
         const engineKey = apiKeys[provider] ?? "";
-        const { model, endpoint } = providerConfig(provider);
+        const { model, endpoint } = providerTarget(provider);
 
         const result = await new Promise<string>((resolve, reject) => {
             const { config } = getChannelConfig(channelId);

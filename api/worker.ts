@@ -7,9 +7,8 @@
 import { BATCH_DEBOUNCE_MS } from "../constants";
 import { batchTranslationTasks } from "../utils/batching";
 import { Logger } from "../utils/logger";
-import { translateBatchWithChat } from "./chat";
+import { translateBatch } from "./batch";
 import { TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
-import { translateBatchWithGemini } from "./gemini";
 import { reportTranslationError, showApiToast } from "./notify";
 import { providerOf } from "./providers";
 import { AI_REQUEST_CONCURRENCY, aiRequestLimiters } from "./requestLimiter";
@@ -187,9 +186,9 @@ export class AiChannelWorker {
                 controller.signal.addEventListener("abort", onAbort, { once: true });
             });
             const messages = batch.filter(isLive).map(task => ({ id: task.id, text: task.text }));
-            const request = provider === "gemini"
-                ? translateBatchWithGemini(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal)
-                : translateBatchWithChat(this.channelId, messages, targetLang, apiKey, dmPrompt, model!, controller.signal, endpoint, provider);
+            const request = translateBatch({
+                target: { provider, apiKey, model: model ?? "", endpoint: endpoint ?? "" }, messages, targetLang, customPrompt: dmPrompt
+            }, controller.signal);
             const results = await Promise.race([request, aborted]);
             if (generation !== this.generation) return;
             const resultMap = new Map(results.map(result => [result.id, result.text]));

@@ -4,32 +4,43 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { settings } from "../settings";
-
-export type Provider = "gemini" | "deepseek" | "openai";
+/**
+ * The AI providers and their defaults. This is the only list of providers: settings, the request layer,
+ * the worker's queues and the UI all read it, so adding a provider starts here.
+ * (No imports from settings: settings reads the defaults from this file.)
+ */
+export const PROVIDERS = ["gemini", "deepseek", "openai"] as const;
+export type Provider = typeof PROVIDERS[number];
+/** Providers that speak the OpenAI Chat Completions format, so any compatible endpoint works. */
 export type ChatProvider = Exclude<Provider, "gemini">;
-export type ApiKeys = Partial<Record<Provider, string>>;
 
-// Both speak the OpenAI Chat Completions format, so any compatible endpoint (OpenRouter, Groq, Ollama...) works.
-export const CHAT_PROVIDERS: Record<ChatProvider, { name: string; endpoint: string; model: string; }> = {
-    deepseek: { name: "DeepSeek", endpoint: "https://api.deepseek.com/chat/completions", model: "deepseek-v4-flash" },
-    openai: { name: "OpenAI", endpoint: "https://api.openai.com/v1/chat/completions", model: "gpt-5.6-luna" }
-};
-
-export const PROVIDER_NAMES: Record<Provider, string> = { gemini: "Gemini", deepseek: "DeepSeek", openai: "OpenAI" };
-
-export function providerOf(engine: string | undefined): Provider | null {
-    if (engine?.startsWith("gemini")) return "gemini";
-    if (engine?.startsWith("deepseek")) return "deepseek";
-    if (engine?.startsWith("openai")) return "openai";
-    return null;
+export interface ProviderInfo {
+    name: string;
+    model: string;
+    /** Chat Completions URL; Gemini's host is fixed in the main process. */
+    endpoint?: string;
 }
 
-export function providerConfig(provider: Provider): { apiKey: string; model: string; endpoint?: string; } {
-    const s = settings.store;
-    switch (provider) {
-        case "gemini": return { apiKey: s.geminiApiKey, model: s.geminiModel };
-        case "deepseek": return { apiKey: s.deepseekApiKey, model: s.deepseekModel, endpoint: s.deepseekBaseUrl };
-        case "openai": return { apiKey: s.openaiApiKey, model: s.openaiModel, endpoint: s.openaiBaseUrl };
-    }
+export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
+    gemini: { name: "Gemini", model: "gemini-3.5-flash-lite" },
+    deepseek: { name: "DeepSeek", model: "deepseek-v4-flash", endpoint: "https://api.deepseek.com/chat/completions" },
+    openai: { name: "OpenAI", model: "gpt-5.6-luna", endpoint: "https://api.openai.com/v1/chat/completions" }
+};
+
+/** The provider behind an engine setting, or null for "disable", "default" and unknown values. */
+export function providerOf(engine: string | undefined): Provider | null {
+    return PROVIDERS.find(provider => engine?.startsWith(provider)) ?? null;
+}
+
+export function isChatProvider(provider: Provider): provider is ChatProvider {
+    return provider !== "gemini";
+}
+
+/** Everything needed to call one provider: resolved once, so a request keeps its settings even if they change. */
+export interface ProviderTarget {
+    provider: Provider;
+    apiKey: string;
+    model: string;
+    /** Empty for Gemini. */
+    endpoint: string;
 }

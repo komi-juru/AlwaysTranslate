@@ -8,6 +8,9 @@
 
 const { assert, test, ts, tick, deferred, environment, task } = require("./harness.cjs");
 
+/** A resolved provider for calling the request layer directly. */
+const target = provider => ({ provider, apiKey: "key", model: "model", endpoint: provider === "gemini" ? "" : "https://example.test" });
+
 test("API errors distinguish credentials, permissions, balance, quota, service and malformed responses", () => {
     const { describeApiError, httpError } = environment().load("api/errors.ts");
     assert.match(describeApiError(403, null, "Permission denied"), /Access denied/);
@@ -47,14 +50,12 @@ test("AI APIs reject missing, duplicate, unknown and malformed translation entri
         [{ id: "a", text: "one" }, { id: "b", text: 123 }],
         [{ id: "a", text: "one" }, { id: "b", text: " " }]];
     for (const engine of ["gemini", "deepseek"]) {
-        const e = environment(); delete e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"];
+        const e = environment(); delete e.mocks["api/batch.ts"];
         let response;
         if (engine === "gemini") e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(response) }] } }] }) });
         else e.native.batChatFetch = async () => ({ ok: true, data: JSON.stringify({ choices: [{ message: { content: JSON.stringify(response) } }] }) });
-        const api = e.load("api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts");
-        const call = () => engine === "gemini"
-            ? api.translateBatchWithGemini("123", messages, "ko", "key", "", "model")
-            : api.translateBatchWithChat("123", messages, "ko", "key", "", "model");
+        const { translateBatch } = e.load("api/batch.ts");
+        const call = () => translateBatch({ target: target(engine), messages, targetLang: "ko", customPrompt: "" });
         response = valid; assert.deepEqual(await call(), [{ id: "a", text: "one" }, { id: "b", text: "two" }]);
         for (response of invalid) await assert.rejects(call(), /response|parse|translation/i);
         if (engine === "deepseek") {
@@ -67,8 +68,10 @@ test("AI APIs reject missing, duplicate, unknown and malformed translation entri
 test("Gemini errors and quota failures do not cancel an active DeepSeek batch", async () => {
     for (const quota of [false, true]) {
         const e = environment(), deepseek = deferred(); let signal;
-            e.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Object.assign(Error("Gemini failed"), quota ? { status: 429, dailyQuota: true } : {}); };
-        e.mocks["api/chat.ts"].translateBatchWithChat = (...args) => { signal = args[6]; return deepseek.promise; };
+        e.mocks["api/batch.ts"].translateBatch = async ({ target }, abort) => {
+            if (target.provider === "gemini") throw Object.assign(Error("Gemini failed"), quota ? { status: 429, dailyQuota: true } : {});
+            signal = abort; return deepseek.promise;
+        };
         const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
         const a = task("a"), b = task("b"); b.engine = "deepseek";
         worker.enqueue(a); worker.enqueue(b); worker.flushNow();
@@ -106,7 +109,7 @@ test("temporary failures increase the pause; cancellation does not block healthy
 });
 
 test("repeated DeepSeek 429 failures issue only one network request across channels", async () => {
-    const e = environment(); delete e.mocks["api/chat.ts"]; let calls = 0;
+    const e = environment(); delete e.mocks["api/batch.ts"]; let calls = 0;
     e.native.batChatFetch = async () => { calls++; return { ok: false, status: 429, retryAfter: "60", data: '{"error":{"message":"rate limit"}}' }; };
     const { safeTranslate } = e.load("api/translate.ts");
     for (const channel of ["1", "2", "3"]) await assert.rejects(safeTranslate("hello", "ko", "deepseek", { gemini: "", deepseek: "key" }, channel, ""), /rate limit/i);
@@ -129,21 +132,21 @@ test("Gemini preserves valid JSON field order, escapes and wrapped responses", a
     const expected = [{ id: "a", text: 'Quotes "hello", slash \u005c, newline\n tab\t and JSON {"id":"data"}' }, { id: "b", text: "second" }];
     for (const reversed of [false, true]) {
         for (const wrapped of [false, true]) {
-            const e = environment(); delete e.mocks["api/gemini.ts"];
+            const e = environment(); delete e.mocks["api/batch.ts"];
             const response = expected.map(row => reversed ? { text: row.text, id: row.id } : row);
             const json = JSON.stringify(response), text = wrapped ? "Here is the result:\n" + json + "\nDone." : json;
             e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
-            const actual = await e.load("api/gemini.ts").translateBatchWithGemini("123", [{ id: "a", text: "one" }, { id: "b", text: "two" }], "ko", "key", "", "model");
+            const actual = await e.load("api/batch.ts").translateBatch({ target: target("gemini"), messages: [{ id: "a", text: "one" }, { id: "b", text: "two" }], targetLang: "ko", customPrompt: "" });
             assert.deepEqual(actual, expected);
         }
     }
 });
 
 test("Gemini still repairs literal newlines and unescaped quotes in malformed JSON", async () => {
-    const e = environment(); delete e.mocks["api/gemini.ts"];
+    const e = environment(); delete e.mocks["api/batch.ts"];
     const text = '[{"id":"a","text":"line one\nHe said "hello"."}]';
     e.native.batGeminiFetch = async () => ({ ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
-    assert.deepEqual(await e.load("api/gemini.ts").translateBatchWithGemini("123", [{ id: "a", text: "original" }], "ko", "key", "", "model"),
+    assert.deepEqual(await e.load("api/batch.ts").translateBatch({ target: target("gemini"), messages: [{ id: "a", text: "original" }], targetLang: "ko", customPrompt: "" }),
         [{ id: "a", text: 'line one\nHe said "hello".' }]);
 });
 
@@ -176,17 +179,18 @@ test("Gemini daily quota pauses only that key and model until Pacific midnight a
 });
 
 test("Gemini 429 details become a daily quota flag or a retry delay", async () => {
-    const e = environment(); delete e.mocks["api/gemini.ts"];
+    const e = environment();
     const responses = {
         daily: { error: { message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } },
         minute: { error: { message: "Quota exceeded", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "37s" }] } }
     };
     let kind;
     e.native.batGeminiFetch = async () => ({ ok: false, status: 429, retryAfter: null, data: JSON.stringify(responses[kind]) });
-    const { fetchGeminiAPI } = e.load("api/gemini.ts");
-    kind = "daily"; const daily = await fetchGeminiAPI({}, "model-a", "key").catch(error => error);
+    const { complete } = e.load("api/client.ts");
+    const request = { system: "", user: "" };
+    kind = "daily"; const daily = await complete({ ...target("gemini"), model: "model-a" }, request).catch(error => error);
     assert.equal(daily.dailyQuota, true); assert.match(daily.message, /Daily quota/);
-    kind = "minute"; const minute = await fetchGeminiAPI({}, "model-b", "key").catch(error => error);
+    kind = "minute"; const minute = await complete({ ...target("gemini"), model: "model-b" }, request).catch(error => error);
     assert.equal(minute.dailyQuota, false); assert.equal(minute.retryAfterMs, 37000);
 });
 
@@ -227,7 +231,7 @@ test("DeepSeek endpoints must be plain https URLs", async () => {
 
 test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", async () => {
     const e = environment({ openaiApiKey: "sk-test", openaiModel: "gpt-5.6-luna", openaiBaseUrl: "https://api.openai.com/v1/chat/completions" });
-    delete e.mocks["api/chat.ts"]; let call;
+    delete e.mocks["api/batch.ts"]; let call;
     e.native.batChatFetch = async (endpoint, key, payload) => {
         call = { endpoint, key, payload: JSON.parse(payload) };
         const ids = Object.keys(JSON.parse(call.payload.messages[1].content.match(/<target_messages>\n(.*)\n<\/target_messages>/s)[1]));
@@ -239,7 +243,6 @@ test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", as
     assert.equal(call.endpoint, "https://api.openai.com/v1/chat/completions"); assert.equal(call.key, "sk-test");
     assert.equal(call.payload.model, "gpt-5.6-luna"); assert.equal(call.payload.reasoning_effort, "low");
     assert.equal(call.payload.max_tokens, undefined); assert.equal(call.payload.temperature, undefined); assert.equal(call.payload.thinking, undefined);
-    const chat = e.load("api/chat.ts");
-    const legacy = chat.buildChatPayload("openai", "gpt-4o-mini", "s", "u", 100);
+    const legacy = e.load("api/client.ts").buildChatPayload("openai", "gpt-4o-mini", "s", "u", 100);
     assert.equal(legacy.reasoning_effort, undefined); assert.equal(legacy.temperature, 0.3); assert.equal(legacy.max_completion_tokens, 100);
 });

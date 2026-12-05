@@ -6,7 +6,7 @@
 
 import { showTranslationToast } from "../utils/toast";
 import { describeApiError, errorInfo } from "./errors";
-import { PROVIDER_NAMES, providerOf } from "./providers";
+import { PROVIDER_INFO, providerOf } from "./providers";
 
 const recentToasts = new Map<string, number>();
 const TOAST_DEDUP_WINDOW_MS = 1500;
@@ -20,7 +20,7 @@ export function showApiToast(engine: string, message: string, cooldown = TOAST_D
     recentToasts.set(key, now);
     if (recentToasts.size > 100) recentToasts.delete(recentToasts.keys().next().value!);
     const provider = providerOf(engine);
-    showTranslationToast(`${provider ? PROVIDER_NAMES[provider] : engine}: ${message}`);
+    showTranslationToast(`${provider ? PROVIDER_INFO[provider].name : engine}: ${message}`);
 }
 
 /** User-facing text for any translation error, keeping the wait time of paused requests. */

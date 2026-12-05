@@ -23,9 +23,9 @@ test("incoming and outgoing prompts stay separate across channels, including bla
         { id: "456", aiCustomPrompt: "incoming B", outgoingCustomPrompt: "" }
     ] });
     const received = [];
-    e.mocks["api/gemini.ts"].translateBatchWithGemini = async (...args) => {
-        received.push(args[4]);
-        return args[1].map(m => ({ id: m.id, text: "result" }));
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages, customPrompt }) => {
+        received.push(customPrompt);
+        return messages.map(m => ({ id: m.id, text: "result" }));
     };
     const { translate } = e.load("api/translate.ts");
     for (const channel of e.store.channelList) {
@@ -135,9 +135,9 @@ test("Auto language detection supports all engines and reuses only the current s
     for (const engine of ["gemini", "deepseek"]) {
         const e = languageEnvironment(); let calls = 0;
         e.messages._array = [{ id: "100", content: "こんにちは、元気ですか", author: { id: "other" } }];
-        e.mocks["api/gemini.ts"].fetchGeminiAPI = async payload => {
-            calls++; assert.match(payload.contents[0].parts[0].text, /こんにちは/);
-            return JSON.stringify({ language: "ja", confident: true });
+        e.native.batGeminiFetch = async (model, key, payload) => {
+            calls++; assert.match(JSON.parse(payload).contents[0].parts[0].text, /こんにちは/);
+            return { ok: true, data: JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"language":"ja","confident":true}' }] } }] }) };
         };
         e.native.batChatFetch = async () => {
             calls++; return { ok: true, data: JSON.stringify({ choices: [{ message: { content: '{"language":"ja","confident":true}' } }] }) };
@@ -155,7 +155,7 @@ test("Auto language detection supports all engines and reuses only the current s
 test("Auto detection rejects uncertain and unsupported languages and normalizes supported codes", async () => {
     const e = languageEnvironment(); let response;
     e.messages._array = [{ id: "100", content: "some words", author: { id: "other" } }];
-    e.mocks["api/gemini.ts"].fetchGeminiAPI = async () => JSON.stringify(response);
+    e.mocks["api/client.ts"] = { complete: async () => JSON.stringify(response) };
     const { detectOutgoingLanguage, clearDetectedLanguages } = e.load("api/detectLanguage.ts");
     for (const [language, confident, expected] of [["en", false, null], ["unknown", true, null], ["xx", true, null],
         [123, true, null], ["EN-US", true, "en"], ["ZH", true, "zh-CN"], ["zh-TW", true, "zh-TW"]]) {
@@ -224,7 +224,7 @@ test("unchanged successful outgoing translations send the original without a pre
             });
             e.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
             e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing: () => { cacheWrites++; } }) } };
-            e.mocks["api/" + (engine === "gemini" ? "gemini" : "chat") + ".ts"][engine === "gemini" ? "translateBatchWithGemini" : "translateBatchWithChat"] = async (_, messages) => messages.map(m => ({ id: m.id, text: m.text }));
+            e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
             const message = { content: original, attachments: [{ id: "file" }] };
             assert.equal(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), undefined);
             assert.equal(message.content, original); assert.deepEqual(message.attachments, [{ id: "file" }]);
@@ -235,13 +235,13 @@ test("unchanged successful outgoing translations send the original without a pre
 
 test("unchanged responses remain hidden for reading; actual outgoing API errors still cancel sending", async () => {
     const e = environment();
-    e.mocks["api/gemini.ts"].translateBatchWithGemini = async (_, messages) => messages.map(m => ({ id: m.id, text: m.text }));
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
     const { safeTranslate } = e.load("api/translate.ts");
     assert.equal(await safeTranslate("Привет", "ru", "gemini", { gemini: "key", deepseek: "" }, "123", ""), null);
     const f = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini", geminiApiKey: "key", channelList: [{ id: "123", lang: "ru" }] });
     Object.assign(f.mocks["@webpack/common"], { DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "Привет" } });
     const notices = []; f.mocks["utils/toast.ts"] = { showTranslationToast: text => notices.push(text) };
-    f.mocks["api/gemini.ts"].translateBatchWithGemini = async () => { throw Error("network failed"); };
+    f.mocks["api/batch.ts"].translateBatch = async () => { throw Error("network failed"); };
     const message = { content: "Привет" };
     assert.deepEqual(await f.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
     assert.equal(message.content, "Привет"); assert.equal(notices.length, 1);
@@ -299,8 +299,7 @@ test("outgoing messages preserve mentions and emojis regardless of appearance se
  const original='<@123> <@&456> 안녕하세요 😀 <:wave:789>',notices=[];let draft=original;
  Object.assign(e.mocks['@webpack/common'],{DraftType:{ChannelMessage:0},DraftStore:{getDraft:()=>draft,addChangeListener(){},removeChangeListener(){}},SelectedChannelStore:{getChannelId:()=> '123'},ReactDOM:{flushSync:fn=>fn()},ComponentDispatch:{dispatchToLastSubscribed:(event,data)=>{draft=event==='CLEAR_TEXT'?'':draft+data.rawText;}}});
  e.mocks['utils/toast.ts']={showTranslationToast:text=>notices.push(text)};
- const api=engine==='gemini'?'translateBatchWithGemini':'translateBatchWithChat';
- e.mocks['api/'+(engine==='gemini'?'gemini':'chat')+'.ts'][api]=async(_,messages)=>messages.map(m=>({id:m.id,text:m.text.replace('안녕하세요','Hello')}));
+ e.mocks['api/batch.ts'].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:m.text.replace('안녕하세요','Hello')}));
  const outgoing=e.load('api/outgoing.ts'),message={content:original};
  const outcome=await outgoing.handleOutgoingTranslation('123',message,()=>true);
  if(preview){assert.deepEqual(outcome,{cancel:true});await new Promise(resolve=>setTimeout(resolve,5));assert.equal(draft,original.replace('안녕하세요','Hello'));}

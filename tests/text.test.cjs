@@ -11,11 +11,10 @@ const { assert, test, ts, environment } = require("./harness.cjs");
 test("translation ignores legacy glossary settings and preserves tokens and custom prompts", async () => {
     const e = environment({ customDictionary: { hello: "replacement" }, dictionaryCaseSensitive: false });
     const received = [];
-    e.mocks["api/gemini.ts"].translateBatchWithGemini = async (...args) => {
-        received.push({ text: args[1][0].text, prompt: args[4] });
-        return args[1].map(m => ({ id: m.id, text: "translated:" + m.text }));
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages, customPrompt }) => {
+        received.push({ text: messages[0].text, prompt: customPrompt });
+        return messages.map(m => ({ id: m.id, text: "translated:" + m.text }));
     };
-    e.mocks["api/chat.ts"].translateBatchWithChat = e.mocks["api/gemini.ts"].translateBatchWithGemini;
     const { safeTranslate } = e.load("api/translate.ts");
     const text = "hello <@123> https://example.test \u0060code\u0060";
     for (const engine of ["gemini", "deepseek"]) {
@@ -83,14 +82,14 @@ test("appearance filters preserve code contents while removing outside mentions 
 
 test("damaged protected tokens reject translations instead of silently losing or duplicating links", async () => {
  for(const response of ['translated','translated [token0] [token0]','translated [token9]']){
- const e=environment(); e.mocks['api/gemini.ts'].translateBatchWithGemini=async(_,messages)=>messages.map(m=>({id:m.id,text:response}));
+ const e=environment(); e.mocks["api/batch.ts"].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:response}));
  await assert.rejects(e.load('api/translate.ts').safeTranslate('Visit https://example.test','ko','gemini',{gemini:'key',deepseek:''},'123',''),/protected content/);
  }
 });
 
 test("quoted handles skip translation without skipping actual quoted prose", async () => {
  const e=environment(),{shouldTranslate}=e.load('utils/message.ts');let requests=0;
- e.mocks['api/gemini.ts'].translateBatchWithGemini=async(_,messages)=>{requests++;return messages.map(m=>({id:m.id,text:'translated'}));};
+ e.mocks["api/batch.ts"].translateBatch=async({messages})=>{requests++;return messages.map(m=>({id:m.id,text:'translated'}));};
  const {safeTranslate}=e.load('api/translate.ts');
  for(const text of ['"@game"','  "@game"  ','“@game”','‘@game’',String.fromCharCode(39)+'@game'+String.fromCharCode(39)]){
  assert.equal(shouldTranslate(text,'ko'),false);assert.equal(await safeTranslate(text,'ko','gemini',{gemini:'key',deepseek:''},'123',''),null);

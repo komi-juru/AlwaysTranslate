@@ -200,7 +200,7 @@ test("1000 mixed cache writes, deletions and save failures converge without stal
 
 test("unchanged results persist as bounded cache entries and skip requests on remount", async () => {
     const e = environment(); let calls = 0;
-    e.mocks["api/gemini.ts"].translateBatchWithGemini = async (_, messages) => { calls++; return messages.map(m => ({ id: m.id, text: m.text })); };
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => { calls++; return messages.map(m => ({ id: m.id, text: m.text })); };
     const props = { ...translationHookProps(), messageId: "", cacheKey: "v5:settings:key" };
     const first = translationHookRunner(e, props); first.render(); await tick(); first.unmount();
     const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); assert.equal(cache.peek(props.cacheKey), ""); await cache.flush();

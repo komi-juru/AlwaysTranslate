@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { TRANSLATION_PROMPT_REVISION } from "../api/geminiPrompt";
-import { providerConfig, providerOf } from "../api/providers";
-import { getChannelConfig, settings } from "../settings";
+import { TRANSLATION_PROMPT_REVISION } from "../api/prompt";
+import { providerOf } from "../api/providers";
+import { getChannelConfig, providerTarget, settings } from "../settings";
 import { CACHE_KEY_PREFIX } from "./cachePolicy";
 
 /**
@@ -33,7 +33,7 @@ export function getCacheKey(
 ): string {
     const config = channelId ? getChannelConfig(channelId).config : null;
     const provider = providerOf(engine);
-    const { model = "", endpoint = "" } = provider ? providerConfig(provider) : {};
+    const { model = "", endpoint = "" } = provider ? providerTarget(provider) : {};
     const context = JSON.stringify([
         engine, model, endpoint, targetLang, config?.aiCustomPrompt || "",
         settings.store.hideEmojis,

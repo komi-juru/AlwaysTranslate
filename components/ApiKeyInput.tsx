@@ -7,64 +7,53 @@
 import ErrorBoundary from "@components/ErrorBoundary";
 import { TextInput, useState } from "@webpack/common";
 
-import { requestChat } from "../api/chatRequest";
-import { translateBatchWithGemini } from "../api/gemini";
-import { CHAT_PROVIDERS, type Provider, PROVIDER_NAMES, providerOf } from "../api/providers";
-import { settings } from "../settings";
+import { complete } from "../api/client";
+import { type Provider, PROVIDER_INFO, providerOf, PROVIDERS } from "../api/providers";
+import { PROVIDER_SETTINGS, providerTarget, settings } from "../settings";
 import { ApiKeyField, ChoiceButtons, Expandable, FieldLabel } from "./ui";
 
-const PROVIDERS: Provider[] = ["gemini", "deepseek", "openai"];
-const DEFAULT_MODELS: Record<Provider, string> = {
-    gemini: "gemini-3.5-flash-lite",
-    deepseek: CHAT_PROVIDERS.deepseek.model,
-    openai: CHAT_PROVIDERS.openai.model
-};
-
-async function testKey(provider: Provider, apiKey: string, model: string, baseUrl: string) {
-    if (provider === "gemini") {
-        await translateBatchWithGemini("0", [{ id: "0", text: "hello" }], "ko", apiKey, "", model);
-        return;
-    }
-    await requestChat(provider, { model, messages: [{ role: "user", content: "hello" }] },
-        apiKey, model, baseUrl || CHAT_PROVIDERS[provider].endpoint);
+/** A tiny request with the key being typed and the saved model and endpoint; throws if the provider refuses it. */
+async function testKey(provider: Provider, apiKey: string) {
+    await complete({ ...providerTarget(provider), apiKey: apiKey.trim() }, { system: "Reply with OK.", user: "hello", maxTokens: 16 });
 }
 
+const ALL_PROVIDER_SETTINGS = PROVIDERS.flatMap(provider => Object.values(PROVIDER_SETTINGS[provider]).filter(key => key !== null));
+
 function ProviderSettings({ provider }: { provider: Provider; }) {
-    const keys = { apiKey: `${provider}ApiKey`, model: `${provider}Model`, baseUrl: `${provider}BaseUrl` } as const;
-    const store = settings.use(["geminiApiKey", "geminiModel", "deepseekApiKey", "deepseekModel", "deepseekBaseUrl", "openaiApiKey", "openaiModel", "openaiBaseUrl"]);
-    const values: Record<string, string | undefined> = store;
+    const keys = PROVIDER_SETTINGS[provider];
+    const values = settings.use(ALL_PROVIDER_SETTINGS) as unknown as Record<string, string | undefined>;
     const apiKey = values[keys.apiKey] ?? "";
     const model = values[keys.model] ?? "";
-    const baseUrl = values[keys.baseUrl] ?? "";
-    const set = (key: string, value: string) => { (settings.store as Record<string, unknown>)[key] = value; };
+    const baseUrl = keys.endpoint ? values[keys.endpoint] ?? "" : "";
+    const set = (key: string, value: string) => { (settings.store as unknown as Record<string, unknown>)[key] = value; };
 
     return (
         <div>
             <FieldLabel>API key</FieldLabel>
             <ApiKeyField value={apiKey} onChange={value => set(keys.apiKey, value)} resetOn={`${provider}|${model}|${baseUrl}`}
-                onTest={key => testKey(provider, key, model || DEFAULT_MODELS[provider], baseUrl)} />
+                onTest={key => testKey(provider, key)} />
 
             <FieldLabel>Model</FieldLabel>
-            <TextInput value={model} placeholder={DEFAULT_MODELS[provider]} onChange={(value: string) => set(keys.model, value)} />
+            <TextInput value={model} placeholder={PROVIDER_INFO[provider].model} onChange={(value: string) => set(keys.model, value)} />
 
-            {provider !== "gemini" && <>
+            {keys.endpoint && <>
                 <FieldLabel>Base URL (any OpenAI-compatible API)</FieldLabel>
-                <TextInput value={baseUrl} placeholder={CHAT_PROVIDERS[provider].endpoint} onChange={(value: string) => set(keys.baseUrl, value)} />
+                <TextInput value={baseUrl} placeholder={PROVIDER_INFO[provider].endpoint} onChange={(value: string) => set(keys.endpoint, value)} />
             </>}
         </div>
     );
 }
 
 function ApiKeysContent() {
-    const { translationEngine, geminiApiKey, deepseekApiKey, openaiApiKey } =
-        settings.use(["translationEngine", "geminiApiKey", "deepseekApiKey", "openaiApiKey"]);
-    const hasKey: Record<Provider, boolean> = { gemini: !!geminiApiKey, deepseek: !!deepseekApiKey, openai: !!openaiApiKey };
+    const values = settings.use(["translationEngine", ...PROVIDERS.map(provider => PROVIDER_SETTINGS[provider].apiKey)]);
+    const { translationEngine } = values;
+    const hasKey = (provider: Provider) => !!(values as unknown as Record<string, string | undefined>)[PROVIDER_SETTINGS[provider].apiKey]?.trim();
     const [selected, setSelected] = useState<Provider>(providerOf(translationEngine) ?? "gemini");
 
     return (
         <>
             <ChoiceButtons<Provider> value={selected} onChange={setSelected}
-                options={PROVIDERS.map(provider => ({ value: provider, label: PROVIDER_NAMES[provider] + (hasKey[provider] ? " ✓" : "") }))} />
+                options={PROVIDERS.map(provider => ({ value: provider, label: PROVIDER_INFO[provider].name + (hasKey(provider) ? " ✓" : "") }))} />
             <ProviderSettings provider={selected} />
         </>
     );

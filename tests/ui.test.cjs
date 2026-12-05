@@ -93,6 +93,6 @@ test("channel retry events retry failures only and ignore other channels and suc
 });
 
 test("empty work never marks content as unchanged", async () => {
- const e=environment();let marks=0;e.mocks['api/gemini.ts'].translateBatchWithGemini=async(_,messages)=>messages.map(m=>({id:m.id,text:''}));
+ const e=environment();let marks=0;e.mocks["api/batch.ts"].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:''}));
  assert.equal(await e.load('api/translate.ts').safeTranslate('hello','ko','gemini',{gemini:'key',deepseek:''},'123','',undefined,false,()=>marks++),null);assert.equal(marks,0);
 });

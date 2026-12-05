@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { type Provider, PROVIDERS } from "./providers";
+
 export function createRequestLimiter(maxConcurrent: number) {
     let active = 0;
     const waiting: (() => void)[] = [];
@@ -40,8 +42,6 @@ export function createRequestLimiter(maxConcurrent: number) {
 
 export const AI_REQUEST_CONCURRENCY = 2;
 
-export const aiRequestLimiters = {
-    gemini: createRequestLimiter(AI_REQUEST_CONCURRENCY),
-    deepseek: createRequestLimiter(AI_REQUEST_CONCURRENCY),
-    openai: createRequestLimiter(AI_REQUEST_CONCURRENCY)
-};
+/** One limiter per provider, so a slow provider never holds up another. */
+export const aiRequestLimiters = Object.fromEntries(PROVIDERS.map(provider => [provider, createRequestLimiter(AI_REQUEST_CONCURRENCY)])) as
+    Record<Provider, ReturnType<typeof createRequestLimiter>>;

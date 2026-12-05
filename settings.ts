@@ -8,8 +8,8 @@ import { definePluginSettings } from "@api/Settings";
 import { OptionType } from "@utils/types";
 import type { ReactNode } from "react";
 
+import { type Provider, PROVIDER_INFO, type ProviderTarget } from "./api/providers";
 import { GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "./constants";
-
 
 export interface ChannelConfig {
     id: string;
@@ -19,7 +19,6 @@ export interface ChannelConfig {
     outgoingCustomPrompt?: string;
 }
 
-/** Persisted daily-quota lock, keyed by a fingerprint of engine, key, model and endpoint. */
 export const settings = definePluginSettings({
     ui_githubLink: {
         type: OptionType.COMPONENT,
@@ -67,7 +66,7 @@ export const settings = definePluginSettings({
     },
     geminiModel: {
         type: OptionType.CUSTOM,
-        default: "gemini-3.5-flash-lite",
+        default: PROVIDER_INFO.gemini.model,
     },
     deepseekApiKey: {
         type: OptionType.CUSTOM,
@@ -75,11 +74,11 @@ export const settings = definePluginSettings({
     },
     deepseekBaseUrl: {
         type: OptionType.CUSTOM,
-        default: "https://api.deepseek.com/chat/completions",
+        default: PROVIDER_INFO.deepseek.endpoint!,
     },
     deepseekModel: {
         type: OptionType.CUSTOM,
-        default: "deepseek-v4-flash",
+        default: PROVIDER_INFO.deepseek.model,
     },
     openaiApiKey: {
         type: OptionType.CUSTOM,
@@ -87,11 +86,11 @@ export const settings = definePluginSettings({
     },
     openaiBaseUrl: {
         type: OptionType.CUSTOM,
-        default: "https://api.openai.com/v1/chat/completions",
+        default: PROVIDER_INFO.openai.endpoint!,
     },
     openaiModel: {
         type: OptionType.CUSTOM,
-        default: "gpt-5.6-luna",
+        default: PROVIDER_INFO.openai.model,
     },
 
     header_management: {
@@ -242,4 +241,29 @@ export function normalizeTranslationEngines() {
             updateChannel(channel.id, { engine: "disable" });
         }
     }
+}
+
+/** The engine a channel actually uses: its own, or the default when it follows the default. */
+export function effectiveEngine(config: Pick<ChannelConfig, "engine"> | null | undefined): string {
+    return !config?.engine || config.engine === "default" ? settings.store.translationEngine : config.engine;
+}
+
+/** Settings keys of each provider's connection fields. */
+export const PROVIDER_SETTINGS = {
+    gemini: { apiKey: "geminiApiKey", model: "geminiModel", endpoint: null },
+    deepseek: { apiKey: "deepseekApiKey", model: "deepseekModel", endpoint: "deepseekBaseUrl" },
+    openai: { apiKey: "openaiApiKey", model: "openaiModel", endpoint: "openaiBaseUrl" }
+} as const satisfies Record<Provider, { apiKey: string; model: string; endpoint: string | null; }>;
+
+/** A provider's key, model and endpoint from settings, with defaults for empty fields. */
+export function providerTarget(provider: Provider): ProviderTarget {
+    const keys = PROVIDER_SETTINGS[provider];
+    const store = settings.store as unknown as Record<string, string | undefined>;
+    const field = (key: string | null) => key ? (store[key] ?? "").trim() : "";
+    return {
+        provider,
+        apiKey: field(keys.apiKey),
+        model: field(keys.model) || PROVIDER_INFO[provider].model,
+        endpoint: field(keys.endpoint) || (PROVIDER_INFO[provider].endpoint ?? "")
+    };
 }
