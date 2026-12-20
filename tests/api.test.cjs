@@ -246,3 +246,22 @@ test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", as
     const legacy = e.load("api/client.ts").buildChatPayload("openai", "gpt-4o-mini", "s", "u", 100);
     assert.equal(legacy.reasoning_effort, undefined); assert.equal(legacy.temperature, 0.3); assert.equal(legacy.max_completion_tokens, 100);
 });
+
+test("Deploy's DeepSeek endpoint gets reasoning_effort none and no response_format", async () => {
+    const e = environment();
+    const deploy = "https://api-cdn.deploy.com/api/v1/chat/completions";
+    const model = "deepseek-ai/deepseek-v4.1-flash-1214";
+    let call;
+    e.native.batChatFetch = async (endpoint, key, payload) => {
+        call = { endpoint, key, payload: JSON.parse(payload) };
+        return { ok: true, status: 200, data: JSON.stringify({ choices: [{ message: { content: "OK" } }] }) };
+    };
+    const { complete } = e.load("api/client.ts");
+    assert.equal(await complete({ provider: "deepseek", apiKey: "key", model, endpoint: deploy }, { system: "s", user: "u" }), "OK");
+    assert.equal(call.endpoint, deploy); assert.equal(call.payload.model, model);
+    assert.equal(call.payload.reasoning_effort, "none"); assert.equal(call.payload.max_tokens, 1024);
+    assert.equal(call.payload.response_format, undefined); assert.equal(call.payload.thinking, undefined);
+
+    const official = e.load("api/client.ts").buildChatPayload("deepseek", "deepseek-v4-flash", "s", "u", 100, true, 0.3, "https://api.deepseek.com/chat/completions");
+    assert.equal(official.reasoning_effort, undefined); assert.equal(official.response_format.type, "json_object"); assert.equal(official.thinking.type, "disabled");
+});

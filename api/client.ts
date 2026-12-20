@@ -93,8 +93,17 @@ function geminiRateLimitError(raw: string, retryAfter: string | null): ApiError 
 
 type ChatMessage = { role: "system" | "user"; content: string; };
 
+/** Deploy's OpenAI-compatible API rejects response_format and uses reasoning_effort instead of DeepSeek's thinking switch. */
+function isDeployEndpoint(endpoint: string): boolean {
+    try {
+        return /(^|\.)deploy\.com$/i.test(new URL(endpoint).hostname);
+    } catch {
+        return false;
+    }
+}
+
 /** A Chat Completions payload, with each provider's quirks. */
-export function buildChatPayload(provider: ChatProvider, model: string, system: string, user: string, maxTokens: number, json = true, temperature = 0.3): Record<string, unknown> {
+export function buildChatPayload(provider: ChatProvider, model: string, system: string, user: string, maxTokens: number, json = true, temperature = 0.3, endpoint = ""): Record<string, unknown> {
     if (provider === "openai") {
         // Reasoning models (gpt-5*, o-series) reject temperature/max_tokens and need a low effort to stay fast.
         const reasoning = /^(gpt-5|o\d)/i.test(model);
@@ -114,15 +123,19 @@ export function buildChatPayload(provider: ChatProvider, model: string, system: 
         : [{ role: "system", content: system }, { role: "user", content: user }];
     const payload: Record<string, unknown> = { model, messages, stream: false, temperature, max_tokens: maxTokens };
     if (!reasoner) {
-        if (json) payload.response_format = { type: "json_object" };
-        payload.thinking = { type: "disabled" }; // DeepSeek V4 thinks by default; translations don't need it.
+        if (isDeployEndpoint(endpoint)) {
+            payload.reasoning_effort = "none"; // Deploy defaults to thinking high and rejects response_format.
+        } else {
+            if (json) payload.response_format = { type: "json_object" };
+            payload.thinking = { type: "disabled" }; // DeepSeek V4 thinks by default; translations don't need it.
+        }
     }
     return payload;
 }
 
 async function completeChat(target: ProviderTarget & { provider: ChatProvider; }, request: CompletionRequest, signal?: AbortSignal): Promise<string> {
     const { provider, apiKey, model, endpoint } = target;
-    const payload = buildChatPayload(provider, model, request.system, request.user, request.maxTokens ?? 1024, request.json, request.temperature);
+    const payload = buildChatPayload(provider, model, request.system, request.user, request.maxTokens ?? 1024, request.json, request.temperature, endpoint);
     const res = await nativeRequest(id => Native.batChatFetch(endpoint, apiKey, JSON.stringify(payload), id), signal);
     if (!res.ok) throw httpError(res.status, String(res.data), res.retryAfter);
 
