@@ -9,11 +9,10 @@ import { ComponentDispatch, DraftStore, DraftType, ReactDOM, SelectedChannelStor
 
 import { type ChannelConfig, effectiveEngine, getChannelConfig, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
-import { isAlreadyInLanguage, shouldTranslate } from "../utils/message";
+import { isAlreadyInLanguage, mayAlreadyBeInLanguage, shouldTranslate } from "../utils/message";
 import { toast } from "../utils/toast";
 import { clearDetectedLanguages, detectOutgoingLanguage } from "./detectLanguage";
 import { TRANSLATION_TIMEOUT_MS } from "./errors";
-import { describeTranslationError } from "./notify";
 import { safeTranslate } from "./translate";
 
 /**
@@ -103,6 +102,15 @@ export function resetOutgoingTranslations() {
  * `isActive` turns false when the plugin stops, so late results are dropped.
  */
 export async function handleOutgoingTranslation(channelId: string, message: MessageObject, isActive: () => boolean): Promise<SendResult> {
+    try {
+        return await translateOutgoingMessage(channelId, message, isActive);
+    } catch {
+        // Anything unexpected must still keep the message in the draft; never let it fall through to Discord's send.
+        return CANCEL;
+    }
+}
+
+async function translateOutgoingMessage(channelId: string, message: MessageObject, isActive: () => boolean): Promise<SendResult> {
     if (!settings.store.translateOutgoing || !message.content) return;
     const { allowed, config } = getChannelConfig(channelId);
     if (!allowed) return;
@@ -127,11 +135,10 @@ export async function handleOutgoingTranslation(channelId: string, message: Mess
     const token = new AbortController();
     pending.set(channelId, token);
     const current = () => isActive() && !token.signal.aborted;
-    document.body.classList.add("bat-translating-active");
     try {
+        document.body.classList.add("bat-translating-active");
         return await translateBeforeSending({ channelId, message, config, engine, channelLanguage, preview: settings.store.previewOutgoing, token, current });
-    } catch (error) {
-        if (current()) notSent(describeTranslationError(error).replace(/\.$/, "") + ".");
+    } catch {
         return CANCEL;
     } finally {
         if (pending.get(channelId) === token) pending.delete(channelId);
@@ -173,11 +180,12 @@ async function translateBeforeSending({ channelId, message, config, engine, chan
         targetLang, engine, channelId, customPrompt: config?.outgoingCustomPrompt?.trim() || "", outgoing: true
     });
     if (!current()) return CANCEL;
-    if (!result) {
-        notSent("Translation failed.");
-        return CANCEL;
+    if (!result) return CANCEL;
+    if (result === original) {
+        // We already know the text was not in the target language, so leaving it unchanged was not a translation.
+        if (!mayAlreadyBeInLanguage(original, targetLang)) return CANCEL;
+        return;
     }
-    if (result === original) return;
     TranslationCache.getInstance().setOutgoing(channelId, result, original);
 
     if (!preview) {
@@ -216,19 +224,14 @@ function schedulePreview(channelId: string, text: string, originalDraft: string,
         try {
             if (!current()) return;
             if (SelectedChannelStore.getChannelId() !== channelId || DraftStore.getDraft(channelId, DraftType.ChannelMessage) !== originalDraft) {
-                notSent("Preview cancelled because the channel or draft changed.");
                 return;
             }
             ReactDOM.flushSync(() => ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT"));
             ComponentDispatch.dispatchToLastSubscribed("INSERT_TEXT", { rawText: text, plainText: text });
             previews.remember(channelId, text);
         } catch {
-            notSent("Could not insert the translation preview.");
+            // Keep the cancelled send as is when the preview cannot be inserted.
         }
     }, 0);
     scheduledInsertions.add(insertion);
-}
-
-function notSent(reason: string) {
-    toast(`${reason} Your message was not sent.`, "critical");
 }

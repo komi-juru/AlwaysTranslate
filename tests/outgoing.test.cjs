@@ -233,6 +233,48 @@ test("unchanged successful outgoing translations send the original without a pre
     }
 });
 
+test("outgoing responses that only echo the source never send the untranslated message", async () => {
+    for (const preview of [false, true]) {
+        const e = outgoingEnvironment(); e.store.previewOutgoing = preview;
+        const message = { content: "안녕하세요" };
+        const pending = e.handleOutgoingTranslation("123", message, () => true);
+        e.pending.resolve("안녕하세요");
+        assert.deepEqual(await pending, { cancel: true });
+        assert.equal(message.content, "안녕하세요");
+        assert.deepEqual(e.notices, []);
+    }
+});
+
+test("an echoed batch response keeps the draft for English channels", async () => {
+    const e = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini",
+        geminiApiKey: "key", channelList: [{ id: "123", lang: "en" }] });
+    const notices = [];
+    Object.assign(e.mocks["@webpack/common"], {
+        DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "안녕하세요" },
+        SelectedChannelStore: { getChannelId: () => "123" }
+    });
+    e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
+    const message = { content: "안녕하세요" };
+    assert.deepEqual(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
+    assert.equal(message.content, "안녕하세요"); assert.deepEqual(notices, []);
+});
+
+test("unexpected failures and broken toasts never let the outgoing message fall through", async () => {
+    const brokenDraft = outgoingEnvironment();
+    Object.assign(brokenDraft.mocks["@webpack/common"].DraftStore, { getDraft: () => { throw Error("draft store unavailable"); } });
+    const message = { content: "안녕하세요" };
+    assert.deepEqual(await brokenDraft.handleOutgoingTranslation("123", message, () => true), { cancel: true });
+    assert.equal(message.content, "안녕하세요");
+
+    const brokenToast = outgoingEnvironment(); brokenToast.store.previewOutgoing = false;
+    brokenToast.mocks["utils/toast.ts"].toast = () => { throw Error("toast unavailable"); };
+    const pending = brokenToast.handleOutgoingTranslation("123", message, () => true);
+    brokenToast.pending.reject(Error("network failed"));
+    assert.deepEqual(await pending, { cancel: true });
+    assert.equal(message.content, "안녕하세요");
+});
+
 test("unchanged responses remain hidden for reading; actual outgoing API errors still cancel sending", async () => {
     const e = environment();
     e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
@@ -244,7 +286,7 @@ test("unchanged responses remain hidden for reading; actual outgoing API errors 
     f.mocks["api/batch.ts"].translateBatch = async () => { throw Error("network failed"); };
     const message = { content: "Привет" };
     assert.deepEqual(await f.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
-    assert.equal(message.content, "Привет"); assert.equal(notices.length, 1);
+    assert.equal(message.content, "Привет"); assert.deepEqual(notices, []);
 });
 
 test("500 discarded previews leave no draft listeners; expiry and stop detach monitoring", async t => {
@@ -308,18 +350,18 @@ test("outgoing messages preserve mentions and emojis regardless of appearance se
  }
 });
 
-test("outgoing failures explain their cause while preserving the unsent message", async () => {
- for(const [error,expected] of [
- [Error('Invalid API response: missing translations'),'missing translations'],
- [Error('Invalid API key'),'Invalid API key'],
- [Error('Translation timed out (60s)'),'timed out'],
- [Error('Network connection failed'),'Network'],
- [Error('Invalid translation: missing protected content'),'placeholder'],
- [Object.assign(Error('denied'),{status:403}),'Access denied']]){
+test("outgoing failures silently preserve the unsent message", async () => {
+ for(const error of [
+ Error('Invalid API response: missing translations'),
+ Error('Invalid API key'),
+ Error('Translation timed out (60s)'),
+ Error('Network connection failed'),
+ Error('Invalid translation: missing protected content'),
+ Object.assign(Error('denied'),{status:403})]){
  const e=outgoingEnvironment(),message={content:'안녕하세요'};
  const pending=e.handleOutgoingTranslation('123',message,()=>true);e.pending.reject(error);
  assert.deepEqual(await pending,{cancel:true});assert.equal(message.content,'안녕하세요');
- assert.ok(e.notices.some(notice=>notice.includes(expected)));assert.ok(e.notices.some(notice=>notice.includes('not sent')));
+ assert.deepEqual(e.notices,[]);
  }
 });
 

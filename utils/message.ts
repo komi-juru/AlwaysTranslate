@@ -43,6 +43,37 @@ const NATIVE_SCRIPTS: Record<string, { native: RegExp; extra?: RegExp }> = {
     el: { native: /\p{Script=Greek}/u }
 };
 
+/** A script a translation into this language could plausibly already be written in. */
+const LANGUAGE_SCRIPTS: Record<string, RegExp> = {
+    ar: /\p{Script=Arabic}/u,
+    bg: /\p{Script=Cyrillic}/u,
+    "zh-CN": /\p{Script=Han}/u,
+    "zh-TW": /\p{Script=Han}/u,
+    cs: /\p{Script=Latin}/u,
+    da: /\p{Script=Latin}/u,
+    nl: /\p{Script=Latin}/u,
+    en: /\p{Script=Latin}/u,
+    fi: /\p{Script=Latin}/u,
+    fr: /\p{Script=Latin}/u,
+    de: /\p{Script=Latin}/u,
+    el: /\p{Script=Greek}/u,
+    hu: /\p{Script=Latin}/u,
+    id: /\p{Script=Latin}/u,
+    it: /\p{Script=Latin}/u,
+    ja: /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u,
+    ko: /\p{Script=Hangul}/u,
+    lt: /\p{Script=Latin}/u,
+    no: /\p{Script=Latin}/u,
+    pl: /\p{Script=Latin}/u,
+    pt: /\p{Script=Latin}/u,
+    ro: /\p{Script=Latin}/u,
+    ru: /\p{Script=Cyrillic}/u,
+    es: /\p{Script=Latin}/u,
+    sv: /\p{Script=Latin}/u,
+    tr: /\p{Script=Latin}/u,
+    uk: /\p{Script=Cyrillic}/u
+};
+
 /**
  * Whether text is clearly written in the target language already. Latin words (names, brands, abbreviations)
  * may appear alongside the native script, as long as at least a third of the letters are native.
@@ -61,6 +92,17 @@ export function isAlreadyInLanguage(text: string, target: string, asciiIsEnglish
         else if (!/[a-z]/i.test(letter)) return false;
     }
     return native * 3 >= letters.length;
+}
+
+/**
+ * Whether text could already be written in the target language, so an API response that leaves it unchanged
+ * can be a real translation. Text with no letter from any script the target uses was certainly not translated.
+ */
+export function mayAlreadyBeInLanguage(text: string, target: string): boolean {
+    const script = LANGUAGE_SCRIPTS[target];
+    if (!script) return true;
+    const letters = Array.from(proseOf(text).matchAll(/\p{L}/gu), match => match[0]);
+    return letters.some(letter => script.test(letter));
 }
 
 /** Resolves the "auto" reading language to Discord's UI language. */
