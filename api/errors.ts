@@ -68,8 +68,8 @@ export function describeApiError(status: number | null, code: string | null, mes
     if (/duplicate translation id/.test(text)) return "API response contains duplicate translations";
     if (/unexpected translation id/.test(text)) return "API response contains unexpected translations";
     if (/protected content/.test(text)) return "API response damaged a link or code placeholder";
-    if (/parse|invalid (?:api )?response|json/.test(text)) return "Invalid API response";
     if (status === 400 || status === 422) return "Invalid API request: check model and language";
+    if (/parse|invalid (?:api )?response|json/.test(text)) return "Invalid API response";
     if (/abort|cancel/.test(text)) return CANCEL_MESSAGE;
     return status ? `API request failed (HTTP ${status})` : "Translation failed";
 }

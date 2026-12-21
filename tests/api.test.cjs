@@ -265,3 +265,21 @@ test("Deploy's DeepSeek endpoint gets reasoning_effort none and no response_form
     const official = e.load("api/client.ts").buildChatPayload("deepseek", "deepseek-v4-flash", "s", "u", 100, true, 0.3, "https://api.deepseek.com/chat/completions");
     assert.equal(official.reasoning_effort, undefined); assert.equal(official.response_format.type, "json_object"); assert.equal(official.thinking.type, "disabled");
 });
+
+test("DeepSeek key check requests plain OK while translations still request JSON", async () => {
+    const e = environment();
+    const { complete } = e.load("api/client.ts");
+    const { httpError } = e.load("api/errors.ts");
+    const rejection = JSON.stringify({ error: { message: "JSON mode requires json in messages" } });
+    e.native.batChatFetch = async (_, __, body) => {
+        const payload = JSON.parse(body);
+        if (payload.response_format && !/json/i.test(payload.messages[0].content))
+            return { ok: false, status: 400, data: rejection };
+        const content = payload.response_format?.type === "json_object" ? "{}" : "OK";
+        return { ok: true, data: JSON.stringify({ choices: [{ message: { content } }] }) };
+    };
+    const provider = { ...target("deepseek"), endpoint: "https://api.deepseek.com/chat/completions" };
+    assert.equal(await complete(provider, { system: "Reply with OK.", user: "hello", maxTokens: 16 }), "OK");
+    assert.equal(await complete(provider, { system: "Return JSON", user: "hello", json: true }), "{}");
+    assert.match(httpError(400, rejection).message, /Invalid API request/);
+});
