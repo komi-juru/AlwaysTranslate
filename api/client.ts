@@ -103,7 +103,7 @@ function isDeployEndpoint(endpoint: string): boolean {
 }
 
 /** A Chat Completions payload, with each provider's quirks. */
-export function buildChatPayload(provider: ChatProvider, model: string, system: string, user: string, maxTokens: number, json = true, temperature = 0.3, endpoint = ""): Record<string, unknown> {
+export function buildChatPayload(provider: ChatProvider, model: string, system: string, user: string, maxTokens: number, json = false, temperature = 0.3, endpoint = ""): Record<string, unknown> {
     if (provider === "openai") {
         // Reasoning models (gpt-5*, o-series) reject temperature/max_tokens and need a low effort to stay fast.
         const reasoning = /^(gpt-5|o\d)/i.test(model);
