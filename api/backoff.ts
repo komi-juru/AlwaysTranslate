@@ -7,7 +7,8 @@
 import * as DataStore from "@api/DataStore";
 
 import { fingerprint as hashScope } from "../utils/hash";
-import { errorInfo } from "./errors";
+import { errorInfo, MAX_RETRY_AFTER_MS } from "./errors";
+import { isChatProvider, type ProviderTarget } from "./providers";
 
 /**
  * The single place that decides when an API may be called again.
@@ -15,11 +16,21 @@ import { errorInfo } from "./errors";
  * is recorded here per engine + key + model + endpoint, so one bad scope never blocks another.
  */
 
-interface RequestScope {
+export interface RequestScope {
     engine: string;
     apiKey: string;
     model: string;
     endpoint: string;
+}
+
+/** The backoff scope of a resolved provider request; shared by the request layer and the worker deadlines. */
+export function requestScope(target: ProviderTarget): RequestScope {
+    return {
+        engine: target.provider,
+        apiKey: target.apiKey,
+        model: target.model,
+        endpoint: isChatProvider(target.provider) ? target.endpoint : "gemini:" + target.model
+    };
 }
 
 interface BackoffState {
@@ -119,13 +130,69 @@ function pausedError(state: BackoffState) {
 
 // ─── Request wrapper ───
 
-export async function withRequestBackoff<T>(scope: RequestScope, request: () => Promise<T>): Promise<T> {
-    const key = JSON.stringify([scope.engine, scope.apiKey.trim(), scope.model, scope.endpoint]);
-    const fingerprint = hashScope(key);
+function stateKey(scope: RequestScope) {
+    return JSON.stringify([scope.engine, scope.apiKey.trim(), scope.model, scope.endpoint]);
+}
+
+function ensureDailyLock(key: string, fingerprint: string) {
     const dailyUntil = persistedDailyLock(fingerprint);
-    if (dailyUntil && !states.has(key)) {
+    if (dailyUntil && (states.get(key)?.until ?? 0) < dailyUntil) {
         states.set(key, { until: dailyUntil, failures: 1, probing: false, reason: "Daily quota reached.", daily: true });
     }
+}
+
+/**
+ * Records a failed request in the same per-scope state used by withRequestBackoff. The worker calls this
+ * for requests that timed out, because the abort path deliberately treats an abort as a cancellation.
+ * Returns the resulting pause, if any, so callers can describe it to the user.
+ */
+export function recordRequestFailure(scope: RequestScope, error: unknown): Pick<BackoffState, "until" | "reason"> | undefined {
+    const key = stateKey(scope);
+    const fingerprint = hashScope(key);
+    ensureDailyLock(key, fingerprint);
+    const previous = states.get(key);
+    // A timeout from another in-flight request must not shorten a daily quota lock.
+    if (previous?.daily && previous.until > Date.now()) return { until: previous.until, reason: previous.reason };
+    const details = errorInfo(error);
+    const { message } = details;
+    const status = details.status ?? 0;
+    const cancelled = details.name === "AbortError" || /cancelled|canceled/i.test(message);
+    const rateLimited = status === 429;
+    const temporary = status === -1 || status >= 500 || /network|fetch failed|timed out/i.test(message);
+    const configuration = [400, 401, 402, 403, 404, 422].includes(status);
+
+    if (cancelled) {
+        if (previous && states.get(key) === previous) previous.probing = false;
+    } else if (details.dailyQuota) {
+        const until = getNextPacificMidnight();
+        states.delete(key);
+        states.set(key, { until, failures: 1, probing: false, reason: "Daily quota reached.", daily: true });
+        persistDailyLock(fingerprint, until);
+    } else if (rateLimited || temporary || configuration) {
+        const failures = (states.get(key)?.failures ?? 0) + 1;
+        const delay = configuration ? 60_000 : Math.min(rateLimited ? 120_000 : 30_000,
+            (rateLimited ? 10_000 : 2_000) * 2 ** Math.min(failures - 1, 6));
+        const retryAfter = Math.min(Math.max(0, details.retryAfterMs), MAX_RETRY_AFTER_MS);
+        const until = Date.now() + Math.max(delay, retryAfter);
+        // Another in-flight request may already have earned a longer pause (for example a 429 with a long
+        // Retry-After followed by a timeout). Never shorten it; keep the reason that explains the longer wait.
+        if (previous && previous.until > Date.now() && previous.until >= until) {
+            return { until: previous.until, reason: previous.reason };
+        }
+        states.delete(key);
+        states.set(key, { until, failures, probing: false, reason: message || "API unavailable." });
+    } else if (previous && states.get(key) === previous) {
+        states.delete(key);
+    }
+    if (states.size > 100) states.delete(states.keys().next().value!);
+    const state = states.get(key);
+    return state && { until: state.until, reason: state.reason };
+}
+
+export async function withRequestBackoff<T>(scope: RequestScope, request: () => Promise<T>): Promise<T> {
+    const key = stateKey(scope);
+    const fingerprint = hashScope(key);
+    ensureDailyLock(key, fingerprint);
 
     const previous = states.get(key);
     if (previous && (previous.until > Date.now() || previous.probing)) {
@@ -139,30 +206,7 @@ export async function withRequestBackoff<T>(scope: RequestScope, request: () => 
         if (states.get(key) === previous) states.delete(key);
         return result;
     } catch (error) {
-        const details = errorInfo(error);
-        const { message } = details;
-        const status = details.status ?? 0;
-        const cancelled = details.name === "AbortError" || /cancelled|canceled/i.test(message);
-        const rateLimited = status === 429;
-        const temporary = status === -1 || status >= 500 || /network|fetch failed|timed out/i.test(message);
-        const configuration = [400, 401, 402, 403, 404, 422].includes(status);
-
-        if (!cancelled && details.dailyQuota) {
-            const until = getNextPacificMidnight();
-            states.delete(key);
-            states.set(key, { until, failures: 1, probing: false, reason: "Daily quota reached.", daily: true });
-            persistDailyLock(fingerprint, until);
-        } else if (!cancelled && (rateLimited || temporary || configuration)) {
-            const failures = (states.get(key)?.failures ?? 0) + 1;
-            const delay = configuration ? 60_000 : Math.min(rateLimited ? 120_000 : 30_000,
-                (rateLimited ? 10_000 : 2_000) * 2 ** Math.min(failures - 1, 6));
-            states.delete(key);
-            states.set(key, { until: Date.now() + Math.max(delay, details.retryAfterMs), failures, probing: false, reason: message || "API unavailable." });
-        } else if (previous && states.get(key) === previous) {
-            if (cancelled) previous.probing = false;
-            else states.delete(key);
-        }
-        if (states.size > 100) states.delete(states.keys().next().value!);
+        recordRequestFailure(scope, error);
         throw error;
     }
 }

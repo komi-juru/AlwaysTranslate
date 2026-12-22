@@ -25,6 +25,15 @@ export function fingerprint(value: string): string {
     return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
 }
 
+/**
+ * A 128-bit, non-cryptographic content fingerprint. Cache keys must stay short and must not put chat text
+ * into persisted storage in readable form, so the full source is hashed instead of appended verbatim.
+ * This hides text from casual inspection of storage; it is not encryption or a security boundary.
+ */
+export function sourceFingerprint(source: string): string {
+    return fingerprint("source:a\0" + source) + fingerprint("source:b\0" + source);
+}
+
 export function getCacheKey(
     channelId: string,
     engine: string,
@@ -36,13 +45,11 @@ export function getCacheKey(
     const { model = "", endpoint = "" } = provider ? providerTarget(provider) : {};
     const context = JSON.stringify([
         engine, model, endpoint, targetLang, config?.aiCustomPrompt || "",
+        settings.store.translationTone || "natural",
+        settings.store.glossary || "",
         settings.store.hideEmojis,
         settings.store.hideMentions, TRANSLATION_PROMPT_REVISION
     ]);
-    // Keep settings and prompts out of the persistent cache while retaining exact-content matching.
-    return CACHE_KEY_PREFIX + fingerprint(context) + ":" + sourceText;
-}
-
-export function getChannelCachePrefix(channelId: string): string {
-    return CACHE_KEY_PREFIX + "channel:" + channelId + ":";
+    // Settings, prompts and the source text stay out of keys; only their fingerprints are persisted.
+    return CACHE_KEY_PREFIX + fingerprint(context) + ":" + sourceFingerprint(sourceText);
 }

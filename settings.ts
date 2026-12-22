@@ -9,7 +9,7 @@ import { OptionType } from "@utils/types";
 import type { ReactNode } from "react";
 
 import { type Provider, PROVIDER_INFO, type ProviderTarget } from "./api/providers";
-import { GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "./constants";
+import { GLOBAL_ENGINE_OPTIONS, LANGUAGES, TONE_PRESETS } from "./constants";
 
 export interface ChannelConfig {
     id: string;
@@ -32,31 +32,52 @@ export const settings = definePluginSettings({
     targetLang: {
         type: OptionType.SELECT,
         default: "auto",
-        displayName: "My reading language",
-        description: "Language for received messages.",
+        displayName: "Reading language",
+        description: "",
         options: LANGUAGES.map(l => l.value === "auto" ? { ...l, label: "Discord language", default: true } : l),
-    },
-
-    translationMode: {
-        type: OptionType.SELECT,
-        default: "global",
-        displayName: "Automatic translation scope",
-        description: "Channels to translate automatically.",
-        options: [
-            { label: "All channels", value: "global", default: true },
-            { label: "Selected channels only", value: "whitelist" }
-        ],
     },
     translationEngine: {
         type: OptionType.SELECT,
         default: "gemini",
-        displayName: "Default translation engine",
-        description: "Default engine. Channel overrides apply separately.",
+        displayName: "Default engine",
+        description: "",
         options: GLOBAL_ENGINE_OPTIONS.map(o => ({ ...o, label: o.value === "disable" ? "Off" : o.label, default: o.value === "gemini" })),
     },
     ui_apiKeys: {
         type: OptionType.COMPONENT,
         name: "API Keys",
+        component: (): ReactNode => null,
+    },
+    translationMode: {
+        type: OptionType.SELECT,
+        default: "global",
+        displayName: "Translation scope",
+        description: "",
+        options: [
+            { label: "All channels", value: "global", default: true },
+            { label: "Selected channels only", value: "whitelist" }
+        ],
+    },
+    translationTone: {
+        type: OptionType.SELECT,
+        default: "natural",
+        displayName: "Tone",
+        description: "",
+        options: TONE_PRESETS.map(t => ({ ...t, default: t.value === "natural" })),
+    },
+    useContext: {
+        type: OptionType.BOOLEAN,
+        default: true,
+        displayName: "Use conversation context",
+        description: "",
+    },
+    glossary: {
+        type: OptionType.CUSTOM,
+        default: "",
+    },
+    ui_glossary: {
+        type: OptionType.COMPONENT,
+        name: "Glossary",
         component: (): ReactNode => null,
     },
 
@@ -110,26 +131,26 @@ export const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: false,
         displayName: "Translate outgoing messages",
-        description: "Translate before sending. Auto follows the latest message from another person.",
+        description: "",
     },
     previewOutgoing: {
         type: OptionType.BOOLEAN,
         default: true,
         displayName: "Preview before sending",
-        description: "Show translated text in chatbox before sending.",
+        description: "",
     },
     skipOwnMessages: {
         type: OptionType.BOOLEAN,
         default: true,
         displayName: "Skip my incoming messages",
-        description: "Don't translate your own messages.",
+        description: "",
     },
 
     ignorePrefix: {
         type: OptionType.STRING,
         default: "!",
         displayName: "Skip translation prefix",
-        description: "Skip messages starting with this.",
+        description: "",
     },
 
     header_design: {
@@ -141,25 +162,25 @@ export const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         displayName: "Show separator line",
-        description: "Show line above translations.",
+        description: "",
     },
     hideOriginal: {
         type: OptionType.BOOLEAN,
         default: false,
         displayName: "Hide original message",
-        description: "Hide original text.",
+        description: "",
     },
     hideEmojis: {
         type: OptionType.BOOLEAN,
         default: false,
         displayName: "Hide emojis",
-        description: "Completely remove emojis from translation.",
+        description: "",
     },
     hideMentions: {
         type: OptionType.BOOLEAN,
         default: false,
         displayName: "Hide mentions",
-        description: "Completely remove @usernames from translation.",
+        description: "",
     },
     translationColor: {
         type: OptionType.CUSTOM,
@@ -199,9 +220,7 @@ export function getChannelConfig(channelId: string): {
     }
 }
 
-/**
- * Immutably update a single channel's properties.
- */
+/** Update a single channel's properties in settings.store.channelList. */
 export function updateChannel(
     channelId: string,
     updater: Partial<Omit<ChannelConfig, "id">>
@@ -213,18 +232,14 @@ export function updateChannel(
     }
 }
 
-/**
- * Immutably add a channel to the list.
- */
+/** Add a channel to settings.store.channelList if not already present. */
 export function addChannel(id: string, lang = "auto") {
     const channels = settings.store.channelList;
     if (channels.some(c => c.id === id)) return;
     channels.push({ id, lang });
 }
 
-/**
- * Immutably remove a channel from the list.
- */
+/** Remove a channel from settings.store.channelList. */
 export function removeChannel(id: string) {
     const channels = settings.store.channelList;
     const index = channels.findIndex(c => c.id === id);

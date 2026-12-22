@@ -99,7 +99,7 @@ test("AI engines have separate bounded concurrency and cancelled waiters release
     assert.equal(peak, 2); await tick(); assert.equal(geminiActive, 0);
 });
 
-test("AI workers serialize arrivals within a channel while an earlier request is running", async () => {
+test("a new batch can start while an earlier request is still running when a provider slot is free", async () => {
     const e = environment(); const first = deferred(); let calls = 0;
     e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => {
         calls++; if (calls === 1) await first.promise;
@@ -107,9 +107,10 @@ test("AI workers serialize arrivals within a channel while an earlier request is
     };
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
     const a = task("a"), b = task("b"); worker.enqueue(a); worker.flushNow(); await tick();
-    worker.enqueue(b); worker.flushNow(); await tick(); assert.equal(calls, 1);
+    worker.enqueue(b); worker.flushNow(); await tick(); assert.equal(calls, 2, "b is not held behind a while a slot is free");
+    assert.equal(await b.result, "b");
     first.resolve(); assert.equal(await a.result, "a"); await tick();
-    worker.flushNow(); assert.equal(await b.result, "b"); await tick(); assert.equal(calls, 2); assert.equal(worker.registry.size, 0);
+    assert.equal(calls, 2); assert.equal(worker.registry.size, 0);
 });
 
 test("API failures propagate through the worker to message retries, including reported errors", async () => {
@@ -195,11 +196,14 @@ test("expired active requests abort even when newer work is queued", async t => 
     };
     const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
     const old = task("old"); worker.enqueue(old);
-    t.mock.timers.tick(10000); await tick(); assert.ok(firstSignal);
+    await tick(); t.mock.timers.tick(1000); await tick(); assert.ok(firstSignal);
     t.mock.timers.tick(45000); const next = task("next"); worker.enqueue(next);
-    t.mock.timers.tick(5000); assert.equal(await old.result, ""); await tick();
-    // Work that waited behind the expired request is sent as soon as the slot frees up.
-    assert.equal(firstSignal.aborted, true); assert.equal(await next.result, "new result"); await tick(); assert.equal(worker.registry.size, 0);
+    t.mock.timers.tick(5000);
+    // "next" uses the other provider slot and finishes before the old request's dispatch-based deadline.
+    assert.equal(await next.result, "new result"); await tick();
+    // old was dispatched at t≈1s (after ticks run, the request starts), so its deadline expires at t≈61s.
+    t.mock.timers.tick(10001); assert.equal(await old.result, ""); await tick();
+    assert.equal(firstSignal.aborted, true); assert.equal(worker.registry.size, 0);
 });
 
 test("three normal 8-second batches finish within the total deadline in FIFO order", async t => {
@@ -353,4 +357,85 @@ test("resetting a grouped translation retains the existing empty-result cancella
     const e = environment(), { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
     const result = translate("x".repeat(18000), { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: "gemini" });
     workers.resetAllWorkers(); assert.equal(await result, ""); assert.equal(workers.aiWorkers.size, 0);
+});
+
+test("a timed-out batch records provider backoff and the next batch is not sent while paused", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const e = environment(), requests = [], reports = [];
+    delete e.mocks["api/batch.ts"];
+    e.native.batGeminiFetch = () => { requests.push(1); return new Promise(() => { }); };
+    e.native.batCancelRequest = async () => { };
+    e.mocks["api/notify.ts"].reportTranslationError = (engine, error) => reports.push(error);
+    const { translate } = e.load("api/translate.ts"), workers = e.load("api/worker.ts");
+
+    const first = translate("one", { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: "gemini" });
+    workers.aiWorkers.get("123").flushNow(); await tick(); assert.equal(requests.length, 1);
+    const rejected = assert.rejects(first, /timed out/);
+    t.mock.timers.tick(60000); await rejected; await tick();
+
+    assert.equal(requests.length, 1);
+    assert.equal(reports.length, 1); assert.match(reports[0].message, /timed out/);
+    assert.ok(reports[0].backoffUntil > Date.now(), "the timeout is recorded as a provider pause");
+    assert.equal(workers.aiWorkers.size, 0);
+
+    // The next message reaches the worker, but the request layer refuses to call the paused provider.
+    const second = translate("two", { channelId: "123", messageId: "123456789012345678", targetLang: "ko", engine: "gemini" });
+    const secondRejected = assert.rejects(second, /Try again/);
+    workers.aiWorkers.get("123")?.flushNow(); await tick();
+    await secondRejected;
+    assert.equal(requests.length, 1, "a paused provider receives no second network request");
+    assert.equal(workers.aiWorkers.size, 0);
+});
+
+test("waiting for a request slot does not consume the 60-second request deadline", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const e = environment(), { aiRequestLimiters } = e.load("api/requestLimiter.ts");
+    const releases = await Promise.all([aiRequestLimiters.gemini.acquire(), aiRequestLimiters.gemini.acquire()]);
+    let calls = 0;
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => {
+        calls++; return messages.map(message => ({ id: message.id, text: message.text }));
+    };
+    const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123"), job = task("queued");
+    worker.enqueue(job); worker.flushNow(); await tick(); assert.equal(calls, 0);
+
+    t.mock.timers.tick(60000); await tick();
+    let settled = false; job.result.then(() => { settled = true; }); await tick();
+    assert.equal(calls, 0); assert.equal(settled, false, "the task is still waiting and has not timed out");
+
+    releases.forEach(release => release()); await tick();
+    assert.equal(await job.result, "queued"); assert.equal(calls, 1);
+    await tick(); assert.equal(worker.registry.size, 0);
+});
+
+test("a slow provider batch does not block a fast provider batch in the same channel", async () => {
+    const e = environment(), slow = deferred(); let calls = 0;
+    e.mocks["api/batch.ts"].translateBatch = async ({ target, messages }) => {
+        calls++; if (target.provider === "gemini") await slow.promise;
+        return messages.map(message => ({ id: message.id, text: message.text }));
+    };
+    const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123");
+    const a = task("slow"), b = task("fast");
+    b.target = { ...b.target, provider: "deepseek", endpoint: "https://example.test" };
+    worker.enqueue(a); worker.flushNow(); await tick(); assert.equal(calls, 1);
+    worker.enqueue(b); worker.flushNow(); await tick(); assert.equal(calls, 2);
+    assert.equal(await b.result, "fast");
+    slow.resolve(); assert.equal(await a.result, "slow"); await tick();
+    assert.equal(worker.registry.size, 0);
+});
+
+test("a batch waiting for a global request slot is still bounded by the queue deadline", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const e = environment(), { aiRequestLimiters } = e.load("api/requestLimiter.ts"), { QUEUE_TIMEOUT_MS } = e.load("api/errors.ts");
+    const releases = await Promise.all([aiRequestLimiters.gemini.acquire(), aiRequestLimiters.gemini.acquire()]);
+    let calls = 0;
+    e.mocks["api/batch.ts"].translateBatch = async () => { calls++; return []; };
+    const { AiChannelWorker } = e.load("api/worker.ts"), worker = new AiChannelWorker("123"), result = deferred();
+    const base = task("waiting");
+    const job = { ...base, resolve: result.resolve, reject: result.reject };
+    worker.enqueue(job); worker.flushNow(); await tick(); assert.equal(calls, 0);
+    const rejection = assert.rejects(result.promise, /waited too long/);
+    t.mock.timers.tick(QUEUE_TIMEOUT_MS); await rejection; await tick();
+    assert.equal(calls, 0); assert.equal(worker.registry.size, 0);
+    releases.forEach(release => release()); await tick();
+    assert.equal(calls, 0, "a task rejected by the queue deadline never reaches the provider");
 });

@@ -8,17 +8,26 @@
 
 const { assert, test, tick, deferred, environment, translationHookRunner, translationHookProps } = require("./harness.cjs");
 
-test("cache keys use a settings fingerprint without storing prompts", async () => {
+test("cache keys use fingerprints and never persist prompts or message text", async () => {
     const e = environment(); const { getCacheKey, fingerprint } = e.load("utils/hash.ts");
-    const key = (channel = "1", engine = "gemini", target = "ko") => getCacheKey(channel, engine, target, "hello");
+    const key = (channel = "1", engine = "gemini", target = "ko", source = "hello") => getCacheKey(channel, engine, target, source);
     const original = key();
     assert.equal(fingerprint("abc"), fingerprint("abc")); assert.notEqual(fingerprint("abc"), fingerprint("abd"));
     assert.match(fingerprint(""), /^[0-9a-f]{16}$/);
-    assert.match(original, /^v5:[0-9a-f]{16}:hello$/); assert.equal(original, key("2"));
+    assert.match(original, /^v6:[0-9a-f]{16}:[0-9a-f]{32}$/); assert.equal(original, key("2"));
+    assert.equal(original.includes("hello"), false);
+    assert.notEqual(original, key("1", "gemini", "ko", "hello!")); assert.equal(original, key("1", "gemini", "ko", "hello"));
     assert.notEqual(original, key("1", "deepseek")); assert.notEqual(original, key("1", "gemini", "en"));
     e.store.geminiModel = "gemini-b"; assert.notEqual(original, key()); e.store.geminiModel = "gemini-a";
     e.store.channelList = [{ id: "1", aiCustomPrompt: "formal private prompt" }]; assert.notEqual(original, key()); assert.equal(key().includes("formal private prompt"), false); e.store.channelList = [];
     e.store.hideEmojis = true; assert.notEqual(original, key());
+
+    // The actual persisted snapshot must not contain the source message in readable form.
+    const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
+    cache.set(original, "translated", "gemini"); await cache.flush();
+    const snapshot = JSON.stringify(stored(e));
+    assert.equal(snapshot.includes("hello"), false);
+    assert.equal(snapshot.includes("formal private prompt"), false);
 });
 
 test("cache clear invalidates in-flight results and rejected pending requests are cleaned", async () => {
@@ -35,16 +44,19 @@ test("cache failed saves remain dirty and can be retried", async () => {
     e.dataStore.set = async (...args) => { if (++calls === 1) throw Error("quota"); return set(...args); };
     const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); cache.set("v5:settings:key", "translation", "gemini");
     await cache.flush(); assert.equal(stored(e), undefined);
-    await cache.flush(); assert.equal(calls, 2); assert.deepEqual(stored(e), { version: 5, entries: [["v5:settings:key", "translation"]] });
+    await cache.flush(); assert.equal(calls, 2); assert.deepEqual(stored(e), { version: 6, entries: [["v5:settings:key", "translation"]] });
     await cache.flush(); assert.equal(calls, 2);
 });
 
-test("legacy caches are not reused; version 5 survives reload", async () => {
-    for (const [version, key] of [[3, "v3:123:key"], [4, "v4:settings:key"], [4, "v5:settings:key"], [5, "v4:settings:key"], [5, "v5:settings:key"]]) {
+test("legacy caches are not reused; version 6 survives reload", async () => {
+    for (const [version, key] of [[3, "v3:123:key"], [5, "v5:settings:key"], [5, "v6:settings:key"], [6, "v5:settings:key"], [6, "v6:settings:key"]]) {
         const e = environment(); e.dataStore.values.set("AlwaysTranslate_cache", { version, entries: [[key, "saved"]] });
         const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); await cache.init();
-        assert.equal(cache.peek(key), version === 5 && key.startsWith("v5:") ? "saved" : undefined, `${version} ${key}`);
-        await cache.flush(); if (version !== 5) assert.deepEqual(stored(e).entries, []);
+        const kept = version === 6 && key.startsWith("v6:");
+        assert.equal(cache.peek(key), kept ? "saved" : undefined, `${version} ${key}`);
+        // Legacy or invalid entries are replaced in storage before init() resolves, not left for a debounce.
+        if (!kept) assert.deepEqual(stored(e), { version: 6, entries: [] });
+        await cache.flush();
     }
 });
 
@@ -53,10 +65,10 @@ test("concurrent initialization waits for the same cache load and keeps newer en
     e.dataStore.get = () => { calls++; return loading.promise; };
     const cache = e.load("utils/cache.ts").TranslationCache.getInstance();
     const a = cache.init(), b = cache.init(); assert.equal(a, b); assert.equal(calls, 1);
-    cache.set("v5:settings:key", "new", "gemini");
-    loading.resolve({ version: 5, entries: [["v5:settings:key", "old"], ["v5:settings:other", "other"]] }); await Promise.all([a, b]);
-    assert.equal(cache.peek("v5:settings:key"), "new"); assert.equal(cache.peek("v5:settings:other"), "other");
-    await cache.flush(); assert.deepEqual(stored(e).entries, [["v5:settings:other", "other"], ["v5:settings:key", "new"]]);
+    cache.set("v6:settings:key", "new", "gemini");
+    loading.resolve({ version: 6, entries: [["v6:settings:key", "old"], ["v6:settings:other", "other"]] }); await Promise.all([a, b]);
+    assert.equal(cache.peek("v6:settings:key"), "new"); assert.equal(cache.peek("v6:settings:other"), "other");
+    await cache.flush(); assert.deepEqual(stored(e).entries, [["v6:settings:other", "other"], ["v6:settings:key", "new"]]);
 });
 
 test("cache persists once per flush and refreshes visible entries for LRU", async () => {
@@ -201,7 +213,7 @@ test("1000 mixed cache writes, deletions and save failures converge without stal
 test("unchanged results persist as bounded cache entries and skip requests on remount", async () => {
     const e = environment(); let calls = 0;
     e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => { calls++; return messages.map(m => ({ id: m.id, text: m.text })); };
-    const props = { ...translationHookProps(), messageId: "", cacheKey: "v5:settings:key" };
+    const props = { ...translationHookProps(), messageId: "", cacheKey: "v6:settings:key" };
     const first = translationHookRunner(e, props); first.render(); await tick(); first.unmount();
     const cache = e.load("utils/cache.ts").TranslationCache.getInstance(); assert.equal(cache.peek(props.cacheKey), ""); await cache.flush();
     const second = translationHookRunner(e, props); second.render(); await tick(); assert.equal(calls, 1); assert.equal(second.render().isTranslating, false); second.unmount();
@@ -222,4 +234,70 @@ test("byte-bounded LRU evicts least recently used entries by count and size and 
     assert.equal(lru.set("d", 6, 7), 1, "an oversized value is not stored, and the old one is removed");
     assert.equal(lru.has("d"), false); assert.equal(lru.peek("e"), 5);
     lru.clear(); assert.equal(lru.size, 0); lru.set("x", 1, 10); assert.equal(lru.size, 0, "budget 6 per entry");
+});
+
+test("outgoing originals are tied to one sent message, not matched by text alone", async () => {
+    const e = environment(), cache = e.load("utils/cache.ts").TranslationCache.getInstance();
+    const sentAt = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const messageId = (time, sequence = 1n) => (((BigInt(time - 1420070400000) << 22n) | sequence).toString());
+
+    cache.setOutgoing("123", "Hello", "안녕하세요", sentAt);
+    // No message identity, a much later plain "Hello", and an unrelated id cannot claim the old record.
+    assert.equal(cache.getOutgoing("123", "Hello"), undefined);
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 60 * 60_000)), undefined);
+    // A message created around the send time claims the original once ...
+    const sentMessageId = messageId(sentAt + 400);
+    assert.equal(cache.getOutgoing("123", "Hello", sentMessageId), "안녕하세요");
+    // ... keeps it across remounts ...
+    assert.equal(cache.getOutgoing("123", "Hello", sentMessageId), "안녕하세요");
+    // ... and cannot label a second message with the same text.
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 900, 2n)), undefined);
+
+    // A different original sent later with the same translated text gets its own identity.
+    cache.setOutgoing("123", "Hello", "반갑습니다", sentAt + 10_000);
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 10_500, 3n)), "반갑습니다");
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 60 * 60_000, 4n)), undefined);
+
+    // Two close sends with the same final text are claimed in send order, not by nearest timestamp.
+    cache.setOutgoing("123", "Hello", "첫 번째", sentAt + 20_000);
+    cache.setOutgoing("123", "Hello", "두 번째", sentAt + 22_000);
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 22_500, 6n)), "첫 번째");
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 23_000, 7n)), "두 번째");
+
+    // Clearing the cache also clears outgoing originals.
+    await cache.clearAll();
+    assert.equal(cache.getOutgoing("123", "Hello", messageId(sentAt + 10_600, 5n)), undefined);
+});
+
+test("clearAll resolves only after storage confirms the empty cache and reports failures", async () => {
+    const e = environment(), cache = e.load("utils/cache.ts").TranslationCache.getInstance();
+    cache.set("v6:settings:key", "translation", "gemini");
+    assert.equal(await cache.flush(), true);
+    const set = e.dataStore.set;
+    let fail = true;
+    e.dataStore.set = async (...args) => { if (fail) throw Error("quota"); return set(...args); };
+
+    assert.equal(await cache.clearAll(), false);
+    assert.equal(cache.size, 0);
+    assert.equal(stored(e).entries.length, 1, "the old snapshot is still there after a failed clear");
+    // Retrying is safe and only then reports success.
+    fail = false;
+    assert.equal(await cache.clearAll(), true);
+    assert.deepEqual(stored(e), { version: 6, entries: [] });
+    assert.equal(cache.dirty, false);
+});
+
+test("clearAll does not report completion while the storage write is still pending", async () => {
+    const e = environment(), cache = e.load("utils/cache.ts").TranslationCache.getInstance();
+    cache.set("v6:settings:key", "translation", "gemini");
+    await cache.flush();
+    const baseSet = e.dataStore.set, gate = deferred();
+    e.dataStore.set = async (...args) => { await gate.promise; return baseSet(...args); };
+    let done = false;
+    const clearing = cache.clearAll().then(ok => { done = true; return ok; });
+    await tick();
+    assert.equal(done, false); assert.equal(cache.size, 0);
+    gate.resolve();
+    assert.equal(await clearing, true); assert.equal(done, true);
+    assert.deepEqual(stored(e).entries, []);
 });

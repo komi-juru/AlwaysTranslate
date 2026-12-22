@@ -15,6 +15,7 @@ import { useTranslationExecution } from "../hooks/useTranslationExecution";
 import { pluginStarted } from "../index";
 import { effectiveEngine, getChannelConfig, providerTarget, settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
+import { extractTranslatableText } from "../utils/extract";
 import { getCacheKey } from "../utils/hash";
 import { CUSTOM_EMOJI, resolveReadingLanguage, shouldTranslate, UNICODE_EMOJI, URL } from "../utils/message";
 import { LoadingIndicator } from "./LoadingIndicator";
@@ -40,6 +41,9 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         "showSeparator",
         "translationColor",
         "translationEngine",
+        "translationTone",
+        "glossary",
+        "useContext",
         "targetLang",
         "geminiApiKey",
         "deepseekApiKey",
@@ -60,24 +64,25 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     const { allowed, config } = getChannelConfig(message.channel_id);
 
     const resolvedTarget = resolveReadingLanguage(targetLang);
+    const { text: sourceText, isSecondary } = extractTranslatableText(message);
 
     // Quick skip checks for own messages and optimistic messages
     const isOwnMessage = skipOwnMessages && message.author?.id === UserStore.getCurrentUser()?.id;
     const isOptimistic = !/^\d{17,20}$/.test(message.id) || message.state === "SENDING";
-    const skipMessage = isOwnMessage || isOptimistic || !message.content;
-    const shouldTranslateContent = !skipMessage && shouldTranslate(message.content, resolvedTarget);
+    const skipMessage = isOwnMessage || isOptimistic || !sourceText;
+    const shouldTranslateContent = !skipMessage && shouldTranslate(sourceText, resolvedTarget);
 
     const activeEngine = effectiveEngine(config);
     const provider = providerOf(activeEngine);
 
     const cache = TranslationCache.getInstance();
-    const displayed = cache.getDisplayed(message.channel_id, message.id, message.content, resolvedTarget);
-    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, activeEngine, resolvedTarget, message.content);
+    const displayed = cache.getDisplayed(message.channel_id, message.id, sourceText, resolvedTarget);
+    const cacheKey = displayed?.cacheKey ?? getCacheKey(message.channel_id, activeEngine, resolvedTarget, sourceText);
     let cachedTranslated = displayed?.text ?? cache.peek(cacheKey);
 
     // Outgoing cache fast-path: instantly display own sent translations
-    if (!cachedTranslated && message.author?.id === UserStore.getCurrentUser()?.id) {
-        const outgoingHit = TranslationCache.getInstance().getOutgoing(message.channel_id, message.content);
+    if (!isSecondary && !cachedTranslated && message.author?.id === UserStore.getCurrentUser()?.id) {
+        const outgoingHit = TranslationCache.getInstance().getOutgoing(message.channel_id, sourceText, message.id);
         if (outgoingHit) {
             cachedTranslated = outgoingHit;
         }
@@ -87,7 +92,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     const { translatedText, isTranslating, error, retry } = useTranslationExecution({
         messageId: message.id,
         channelId: message.channel_id,
-        content: message.content,
+        content: sourceText,
         cacheKey,
         currentEngine: activeEngine,
         resolvedTarget,
@@ -99,11 +104,13 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
         cacheRevision: _cacheVersion
     });
 
+    const effectiveHideOriginal = !isSecondary && hideOriginal;
+
     // Visibility Hook (DOM side-effects)
     useMessageVisibility({
         messageId: message.id,
         allowed: allowed && activeEngine !== "disable",
-        hideOriginal,
+        hideOriginal: effectiveHideOriginal,
         isTranslating,
         translatedText
     });
@@ -114,7 +121,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     if (error && !isTranslating) {
         return (
             <button className="bat-translation-retry" type="button" title={error}
-                aria-label="Retry all failed translations in this channel" onClick={retry}>
+                aria-label={`Retry all failed translations in this channel. Error: ${error}`} onClick={retry}>
                 Translation failed <span aria-hidden="true">↻</span>
             </button>
         );
@@ -122,24 +129,24 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
     if (!translatedText && !isTranslating) return null;
 
     const customColor = translationColor || "#9aff99";
-    const displayColor = hideOriginal ? undefined : customColor;
-    const topMargin = hideOriginal ? 0 : 4;
+    const displayColor = effectiveHideOriginal ? undefined : customColor;
+    const topMargin = effectiveHideOriginal ? 0 : 4;
 
-    const containerClasses = `bat-translation ${hideOriginal ? CodeContainerClasses.markup : ""}`.trim();
+    const containerClasses = `bat-translation ${effectiveHideOriginal ? CodeContainerClasses.markup : ""}`.trim();
 
     if (isTranslating && !translatedText) {
         return (
             <LoadingIndicator
                 displayColor={customColor}
                 topMargin={topMargin}
-                showSeparator={!hideOriginal && showSeparator}
+                showSeparator={!effectiveHideOriginal && showSeparator}
             />
         );
     }
 
     let displayText = translatedText || "";
 
-    if (!hideOriginal) {
+    if (!effectiveHideOriginal) {
         if (hideEmojis) {
             displayText = displayText.replace(CUSTOM_EMOJI, "").replace(UNICODE_EMOJI, "");
         }
@@ -149,7 +156,7 @@ export function TranslationAccessoryContent({ message }: { message: Message }) {
 
     return (
         <div className={containerClasses} style={{ color: displayColor, marginTop: topMargin }}>
-            {(!hideOriginal && showSeparator) && <div className="bat-separator" />}
+            {(!effectiveHideOriginal && showSeparator) && <div className="bat-separator" />}
             {Parser.parse(displayText, true, {
                 channelId: message.channel_id,
                 messageId: message.id,

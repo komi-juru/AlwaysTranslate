@@ -28,18 +28,29 @@ export function parseModelJson(text: string): unknown {
         } catch { }
         body = span;
     }
-    return JSON.parse(repairTextStrings(body));
+    return JSON.parse(repairMalformedJson(body));
 }
 
-/** Escapes raw quotes, newlines and tabs inside `"text": "…"` values. */
-function repairTextStrings(json: string): string {
-    return json.replace(/"text"\s*:\s*"([\s\S]*?)"(?=\s*\})/g, (_, value: string) => {
-        const escaped = value
-            .replace(/\\"/g, '"')
-            .replace(/"/g, '\\"')
-            .replace(/\n/g, "\\n")
-            .replace(/\r/g, "\\r")
-            .replace(/\t/g, "\\t");
-        return `"text": "${escaped}"`;
-    });
+function escapeJsonValue(value: string): string {
+    return value
+        .replace(/\\"/g, '"')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\r")
+        .replace(/\t/g, "\\t");
+}
+
+/** Escapes raw quotes, newlines and tabs inside string values of array or object JSON responses. */
+function repairMalformedJson(json: string): string {
+    const repairedArray = json.replace(/"text"\s*:\s*"([\s\S]*?)"(?=\s*(?:\}|,\s*"id"\s*:))/g, (_, value: string) =>
+        `"text": "${escapeJsonValue(value)}"`
+    );
+    try {
+        JSON.parse(repairedArray);
+        return repairedArray;
+    } catch { }
+
+    return json.replace(/"([^"\\]+)"\s*:\s*"([\s\S]*?)"(?=\s*(?:,\s*"[^"\\]+"\s*:|\s*\}))/g, (_, key: string, value: string) =>
+        `"${key}": "${escapeJsonValue(value)}"`
+    );
 }

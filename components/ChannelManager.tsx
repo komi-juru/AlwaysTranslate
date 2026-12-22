@@ -156,16 +156,7 @@ export function ChannelManager() {
     });
 
     return (
-        <Section
-            title={translationMode === "global" ? "Channel-specific settings" : "Selected channels"}
-            description={<>
-                {translationMode === "global"
-                    ? "Set an engine, language and prompts per channel."
-                    : "Only listed channels are translated automatically."}
-                <br />
-                Channel language: their language. Auto uses the latest message from another person for outgoing translation.
-            </>}
-        >
+        <Section title={translationMode === "global" ? "Channel settings" : "Selected channels"}>
             <div className={cl("section")}>
                             <SearchableSelect
                                 options={channelOptions}

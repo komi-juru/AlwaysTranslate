@@ -96,3 +96,122 @@ test("empty work never marks content as unchanged", async () => {
  const e=environment();let marks=0;e.mocks["api/batch.ts"].translateBatch=async({messages})=>messages.map(m=>({id:m.id,text:''}));
  assert.equal(await e.load('api/translate.ts').safeTranslate('hello', { targetLang: 'ko', engine: 'gemini', channelId: '123', messageId: '', outgoing: false, onUnchanged: ()=>marks++ }),null);assert.equal(marks,0);
 });
+
+function uiEnvironment() {
+    const e = environment();
+    e.mocks["@components/Button"] = { Button: "Button" };
+    e.mocks["@components/Card"] = { Card: "Card" };
+    e.mocks["@components/Heading"] = { Heading: "Heading" };
+    e.mocks["@components/Paragraph"] = { Paragraph: "Paragraph" };
+    e.mocks["@components/Icons"] = { DownArrow: "DownArrow", RightArrow: "RightArrow" };
+    e.mocks["@utils/css"] = { classNameFactory: prefix => name => prefix + name };
+    e.mocks["react/jsx-runtime"] = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: "Fragment" };
+    Object.assign(e.mocks["@webpack/common"], { Clickable: "Clickable", TextInput: "TextInput" });
+    return e;
+}
+
+function uiRunner(e, exportName, initialProps) {
+    const slots = []; let cursor = 0, effects = [], props = initialProps, result;
+    Object.assign(e.mocks["@webpack/common"], {
+        useState: initial => {
+            const i = cursor++;
+            if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+            return [slots[i], value => { slots[i] = typeof value === "function" ? value(slots[i]) : value; }];
+        },
+        useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
+        useEffect: (effect, deps) => {
+            const i = cursor++;
+            const previous = slots[i];
+            if (!previous || deps.some((value, index) => value !== previous.deps[index])) effects.push(() => {
+                previous?.cleanup?.(); slots[i] = { deps, cleanup: effect() };
+            });
+        }
+    });
+    const Component = e.load("components/ui.tsx")[exportName];
+    return {
+        render: (updates = {}) => {
+            props = { ...props, ...updates }; cursor = 0; effects = [];
+            result = Component(props); effects.forEach(effect => effect()); return result;
+        },
+        unmount: () => slots.forEach(slot => slot?.cleanup?.())
+    };
+}
+
+const uiNodes = value => !value || typeof value !== "object" ? [] : Array.isArray(value) ? value.flatMap(uiNodes) : [value, ...uiNodes(value.props?.children)];
+const uiText = node => uiNodes(node).flatMap(n => [n.props?.children].flat()).filter(c => typeof c === "string" || typeof c === "number").join("");
+
+test("API key testing ignores stale results and does not allow whitespace-only tests", async () => {
+    const e = uiEnvironment();
+    let whitespaceTests = 0;
+    const whitespace = uiRunner(e, "ApiKeyField", { value: "   ", onChange() { }, onTest: async () => { whitespaceTests++; } });
+    const whitespaceTree = whitespace.render();
+    const whitespaceButton = uiNodes(whitespaceTree).find(n => n.type === "Button" && uiText(n) === "Test");
+    assert.equal(whitespaceButton.props.disabled, true);
+    whitespace.unmount();
+    assert.equal(whitespaceTests, 0);
+
+    const first = deferred(), second = deferred();
+    let calls = 0;
+    const runner = uiRunner(e, "ApiKeyField", {
+        value: "key-one", onChange() { }, onTest: () => { calls++; return calls === 1 ? first.promise : second.promise; }
+    });
+    const testButton = () => {
+        const button = uiNodes(runner.render()).find(n => n.type === "Button" && ["Test", "Testing...", "Valid", "Failed"].includes(uiText(n)));
+        assert.ok(button, "the Test button is present"); return button;
+    };
+    runner.render(); testButton().props.onClick();
+    assert.ok(uiText(runner.render()).includes("Testing..."));
+    // Editing the key starts a new test; the slower old response must not overwrite the new one.
+    runner.render({ value: "key-two" }); testButton().props.onClick();
+    second.resolve("OK"); await tick();
+    const current = runner.render();
+    assert.ok(uiText(current).includes("Valid"));
+    first.reject(Error("old key failed")); await tick();
+    const afterOld = runner.render();
+    assert.ok(uiText(afterOld).includes("Valid")); assert.equal(uiText(afterOld).includes("Failed"), false);
+    assert.equal(calls, 2);
+    runner.unmount();
+});
+
+test("an expandable exposes its controlled region and hides collapsed content", () => {
+    const e = uiEnvironment();
+    const runner = uiRunner(e, "Expandable", { header: "Details", children: "Body" });
+    const closed = runner.render();
+    const closedHeader = uiNodes(closed).find(n => n.type === "Clickable");
+    const closedRegion = uiNodes(closed).find(n => n.props?.id === closedHeader.props["aria-controls"]);
+    assert.ok(closedHeader.props["aria-controls"]); assert.equal(closedHeader.props["aria-expanded"], false);
+    assert.ok(closedRegion); assert.equal(closedRegion.props.hidden, true); assert.equal(uiText(closedRegion), "Body");
+    closedHeader.props.onClick(); const open = runner.render();
+    const openHeader = uiNodes(open).find(n => n.type === "Clickable");
+    assert.equal(openHeader.props["aria-expanded"], true);
+    assert.equal(uiNodes(open).find(n => n.props?.id === openHeader.props["aria-controls"]).props.hidden, false);
+    runner.unmount();
+});
+
+test("message visibility restores the exact node it hid, even after React detached it", () => {
+    const e = environment(), node = { style: { display: "flex" } }, cleanups = [];
+    e.elements.set("message-content-1", node);
+    Object.assign(e.mocks["@webpack/common"], { useEffect: effect => { const cleanup = effect(); if (typeof cleanup === "function") cleanups.push(cleanup); } });
+    const { useMessageVisibility } = e.load("hooks/useMessageVisibility.ts");
+    useMessageVisibility({ messageId: "1", allowed: true, hideOriginal: true, isTranslating: false, translatedText: "번역" });
+    assert.equal(node.style.display, "none");
+    e.elements.delete("message-content-1"); // React detached it before the passive cleanup ran
+    cleanups.pop()();
+    assert.equal(node.style.display, "flex", "the previous inline value is restored on the captured node");
+});
+
+test("message visibility moves to a replacement node on refresh and restores only its own changes", () => {
+    const e = environment(), first = { style: { display: "" } }, second = { style: { display: "block" } };
+    e.elements.set("message-content-1", first);
+    let cleanup;
+    Object.assign(e.mocks["@webpack/common"], { useEffect: effect => { cleanup = effect(); } });
+    const { useMessageVisibility, MESSAGE_VISIBILITY_REFRESH_EVENT } = e.load("hooks/useMessageVisibility.ts");
+    useMessageVisibility({ messageId: "1", allowed: true, hideOriginal: true, isTranslating: false, translatedText: "번역" });
+    assert.equal(first.style.display, "none");
+    e.elements.set("message-content-1", second);
+    e.window.dispatchEvent(new Event(MESSAGE_VISIBILITY_REFRESH_EVENT));
+    assert.equal(first.style.display, "", "the detached old node is restored instead of leaked");
+    assert.equal(second.style.display, "none");
+    cleanup();
+    assert.equal(second.style.display, "block", "the replacement's original inline display is preserved");
+});

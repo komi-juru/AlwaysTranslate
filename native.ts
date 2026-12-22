@@ -7,6 +7,7 @@
 import { IpcMainInvokeEvent } from "electron";
 
 import { CANCEL_MESSAGE, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./api/errors";
+import { isLoopbackEndpoint } from "./api/providers";
 
 const requests = new Map<string, AbortController>();
 const MAX_PAYLOAD_LENGTH = 4 * 1024 * 1024;
@@ -17,12 +18,14 @@ function invalid(message: string) {
     return { ok: false, status: -1, data: message, retryAfter: null };
 }
 
-/** Chat Completions endpoints are user configurable, so only plain HTTPS URLs without credentials are accepted. */
+/** Chat Completions endpoints are user configurable: plain HTTPS for remote hosts, or HTTP/HTTPS on loopback. */
 function chatEndpoint(value: unknown): string | null {
     if (!isText(value, 2048)) return null;
     try {
         const url = new URL(value);
-        return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+        if (url.username || url.password) return null;
+        if (url.protocol === "https:") return url.href;
+        return isLoopbackEndpoint(value) ? url.href : null;
     } catch {
         return null;
     }
@@ -64,11 +67,15 @@ export async function batGeminiFetch(event: IpcMainInvokeEvent, model: string, a
 
 export async function batChatFetch(event: IpcMainInvokeEvent, endpoint: string, apiKey: string, payload: string, requestId: string) {
     const url = chatEndpoint(endpoint);
-    if (!url) return invalid("API endpoint must be an https:// URL");
-    if (!isText(apiKey) || !isText(payload, MAX_PAYLOAD_LENGTH) || !isText(requestId, 100)) return invalid("Invalid request");
+    if (!url) return invalid("API endpoint must be an https:// URL (or http://localhost)");
+    const local = isLoopbackEndpoint(url);
+    const validKey = local ? (typeof apiKey === "string" && apiKey.length <= 1024) : isText(apiKey);
+    if (!validKey || !isText(payload, MAX_PAYLOAD_LENGTH) || !isText(requestId, 100)) return invalid("Invalid request");
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     return translationFetch(event, requestId, url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+        headers,
         body: payload
     });
 }

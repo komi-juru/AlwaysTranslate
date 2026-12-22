@@ -5,7 +5,7 @@
  */
 
 /** Cache format version. Bumping it (and the key prefix) discards caches written by older versions. */
-export const CACHE_VERSION = 5;
+export const CACHE_VERSION = 6;
 export const CACHE_KEY_PREFIX = `v${CACHE_VERSION}:`;
 
 export const CACHE_BYTE_BUDGET = 8 * 1024 * 1024;

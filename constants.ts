@@ -56,3 +56,12 @@ export const CHANNEL_ENGINE_OPTIONS = [
     { label: "Default", value: "default" },
     ...GLOBAL_ENGINE_OPTIONS.filter(o => o.value !== "disable")
 ];
+
+export const TONE_PRESETS = [
+    { label: "Match original (default)", value: "natural" },
+    { label: "Casual / friendly", value: "casual" },
+    { label: "Polite / formal", value: "polite" },
+    { label: "Literal / faithful", value: "literal" },
+] as const;
+
+export type TranslationTone = typeof TONE_PRESETS[number]["value"];

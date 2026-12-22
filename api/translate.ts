@@ -37,13 +37,22 @@ export async function safeTranslate(content: string, request: SafeTranslateReque
     if (!shouldTranslate(content, targetLang)) return null;
 
     const { text, tokens } = tokenizeText(content.trim(), !outgoing && settings.store.hideEmojis, !outgoing && settings.store.hideMentions);
-    const result = await translate(text, request);
-    if (!result) return null;
-    if (result === text) {
-        if (!outgoing) onUnchanged?.();
-        return outgoing ? content : null;
+    const run = async () => {
+        const result = await translate(text, request);
+        if (!result) return null;
+        if (result === text) {
+            if (!outgoing) onUnchanged?.();
+            return outgoing ? content : null;
+        }
+        return restoreTokens(result, tokens);
+    };
+    try {
+        return await run();
+    } catch (error) {
+        // Retry incoming messages once if the model damaged a [tokenN] placeholder.
+        if (outgoing || !(error instanceof Error) || !/protected content/i.test(error.message)) throw error;
+        return run();
     }
-    return restoreTokens(result, tokens);
 }
 
 /**
@@ -67,13 +76,16 @@ function translateChunk(text: string, request: TranslateRequest, groupId?: strin
     if (!provider) return Promise.resolve("");
     const { channelId = "", messageId = "", targetLang } = request;
     const dmPrompt = request.customPrompt ?? getChannelConfig(channelId).config?.aiCustomPrompt ?? "";
+    const tone = settings.store.translationTone || "natural";
+    const glossary = settings.store.glossary || "";
+    const target = providerTarget(provider);
 
     let worker = aiWorkers.get(channelId);
     if (!worker) aiWorkers.set(channelId, worker = new AiChannelWorker(channelId));
     return new Promise<string>((resolve, reject) => worker.enqueue({
-        id: crypto.randomUUID(), groupId, messageId, channelId, text, targetLang, dmPrompt,
+        id: crypto.randomUUID(), groupId, messageId, channelId, text, targetLang, dmPrompt, tone, glossary,
         // Resolved now, so a queued request keeps the settings it was made with.
-        target: providerTarget(provider),
+        target,
         resolve, reject
     }));
 }

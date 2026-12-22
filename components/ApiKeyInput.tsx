@@ -8,7 +8,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { TextInput, useState } from "@webpack/common";
 
 import { complete } from "../api/client";
-import { type Provider, PROVIDER_INFO, providerOf, PROVIDERS } from "../api/providers";
+import { isLoopbackEndpoint, type Provider, PROVIDER_INFO, providerOf, PROVIDERS } from "../api/providers";
 import { PROVIDER_SETTINGS, providerTarget, settings } from "../settings";
 import { ApiKeyField, ChoiceButtons, Expandable, FieldLabel } from "./ui";
 
@@ -26,18 +26,19 @@ function ProviderSettings({ provider }: { provider: Provider; }) {
     const model = values[keys.model] ?? "";
     const baseUrl = keys.endpoint ? values[keys.endpoint] ?? "" : "";
     const set = (key: string, value: string) => { (settings.store as unknown as Record<string, unknown>)[key] = value; };
+    const isLocal = !!keys.endpoint && isLoopbackEndpoint(baseUrl.trim());
 
     return (
         <div>
             <FieldLabel>API key</FieldLabel>
             <ApiKeyField value={apiKey} onChange={value => set(keys.apiKey, value)} resetOn={`${provider}|${model}|${baseUrl}`}
-                onTest={key => testKey(provider, key)} />
+                allowEmptyTest={isLocal} onTest={key => testKey(provider, key)} />
 
             <FieldLabel>Model</FieldLabel>
             <TextInput value={model} placeholder={PROVIDER_INFO[provider].model} onChange={(value: string) => set(keys.model, value)} />
 
             {keys.endpoint && <>
-                <FieldLabel>Base URL (any OpenAI-compatible API)</FieldLabel>
+                <FieldLabel>Base URL</FieldLabel>
                 <TextInput value={baseUrl} placeholder={PROVIDER_INFO[provider].endpoint} onChange={(value: string) => set(keys.endpoint, value)} />
             </>}
         </div>
@@ -52,7 +53,7 @@ function ApiKeysContent() {
 
     return (
         <>
-            <ChoiceButtons<Provider> value={selected} onChange={setSelected}
+            <ChoiceButtons<Provider> value={selected} onChange={setSelected} label="Translation provider"
                 options={PROVIDERS.map(provider => ({ value: provider, label: PROVIDER_INFO[provider].name + (hasKey(provider) ? " ✓" : "") }))} />
             <ProviderSettings provider={selected} />
         </>

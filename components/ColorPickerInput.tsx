@@ -25,7 +25,7 @@ export function ColorPickerInput() {
     };
 
     return (
-        <Section title="Translation Color" description="Pick the text color for translated messages.">
+        <Section title="Translation Color">
             <ColorPicker
                 suggestedColors={["#9aff99", "#ffffff", "#ff0000", "#ffff00", "#00ffff", "#ff00ff"]}
                 color={numColor}

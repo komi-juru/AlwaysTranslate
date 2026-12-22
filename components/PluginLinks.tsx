@@ -15,12 +15,27 @@ export function PluginLinks({ pluginName, repo }: { pluginName: string; repo: st
     const [favorite, setFavorite] = useState(() => !!Settings.plugins[pluginName]?.isFavorite);
 
     useEffect(() => {
-        const target = (anchor.current?.closest('[role="dialog"]') ?? document).querySelector(".vc-plugin-modal-header");
-        if (target && !target.querySelector(".vc-settings-modal-links")) setHeader(target);
+        let observer: MutationObserver | undefined;
+        const findTarget = () => (anchor.current?.closest('[role="dialog"]') ?? document).querySelector(".vc-plugin-modal-header");
+        const attach = () => {
+            const target = findTarget();
+            if (!target) return false;
+            if (!target.querySelector(".vc-settings-modal-links")) setHeader(target);
+            return true;
+        };
+        if (attach()) return;
+        // The modal header can appear after our effect runs; attach when it does instead of giving up.
+        if (typeof MutationObserver !== "undefined") {
+            observer = new MutationObserver(() => { if (attach()) observer?.disconnect(); });
+            observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+        }
+        return () => observer?.disconnect();
     }, []);
 
     const toggleFavorite = () => {
-        Settings.plugins[pluginName].isFavorite = !favorite;
+        const plugin = Settings.plugins[pluginName];
+        if (!plugin) return;
+        plugin.isFavorite = !favorite;
         setFavorite(!favorite);
     };
 

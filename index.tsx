@@ -13,16 +13,21 @@ import definePlugin from "@utils/types";
 
 import { loadDailyLocks } from "./api/backoff";
 import { handleOutgoingTranslation, resetOutgoingTranslations } from "./api/outgoing";
+import { isNativeAvailable } from "./api/platform";
 import { resetAllWorkers } from "./api/worker";
 import { ApiKeysManager } from "./components/ApiKeyInput";
 import { ChannelManager } from "./components/ChannelManager";
 import { ClearCacheButton } from "./components/ClearCacheButton";
 import { ColorPickerInput } from "./components/ColorPickerInput";
+import { GlossaryEditor } from "./components/GlossaryEditor";
 import { TranslateHeaderButton } from "./components/HeaderBarIcon";
 import { PluginLinks } from "./components/PluginLinks";
 import { TranslationAccessory } from "./components/TranslationAccessory";
+import { MESSAGE_VISIBILITY_REFRESH_EVENT, restoreAllMessageVisibility } from "./hooks/useMessageVisibility";
 import { normalizeTranslationEngines, settings } from "./settings";
 import { TranslationCache } from "./utils/cache";
+import { Logger } from "./utils/logger";
+import { toast } from "./utils/toast";
 
 
 const SettingsHeader = ({ title }: { title: string }) => (
@@ -38,6 +43,7 @@ settings.def.header_translation.component = () => <SettingsHeader title="Transla
 settings.def.header_management.component = () => <SettingsHeader title="Channels & Outgoing Messages" />;
 settings.def.header_design.component = () => <SettingsHeader title="Appearance" />;
 settings.def.channelManager.component = ChannelManager;
+settings.def.ui_glossary.component = () => <GlossaryEditor />;
 settings.def.ui_apiKeys.component = () => <ApiKeysManager />;
 
 
@@ -57,26 +63,38 @@ export default definePlugin({
 
     async start() {
         const generation = ++lifecycleGeneration;
+        document.body.classList.remove("bat-disabled");
         resetAllWorkers();
+        if (!isNativeAvailable()) {
+            pluginStarted = false;
+            try {
+                toast("AlwaysTranslate requires the Discord desktop app (Vencord native).", "critical");
+            } catch { }
+            return;
+        }
         normalizeTranslationEngines();
         await Promise.all([TranslationCache.getInstance().init(), loadDailyLocks()]);
         if (generation !== lifecycleGeneration) return;
         pluginStarted = true;
         addMessageAccessory("AlwaysTranslate", props => <TranslationAccessory message={props.message} />, 0);
+        window.dispatchEvent(new Event(MESSAGE_VISIBILITY_REFRESH_EVENT));
     },
 
-    stop() {
+    async stop() {
         lifecycleGeneration++;
         resetOutgoingTranslations();
         pluginStarted = false;
-        TranslationCache.getInstance().flush();
         resetAllWorkers();
         removeMessageAccessory("AlwaysTranslate");
-
-        // Messages already on screen keep their accessory until Discord re-renders them,
-        // so show hidden originals and remove translations right away.
-        document.querySelectorAll<HTMLElement>('[id^="message-content-"]').forEach(el => { el.style.display = ""; });
-        document.querySelectorAll(".bat-translation").forEach(el => el.remove());
+        restoreAllMessageVisibility();
+        // Existing accessories stay mounted until Discord re-renders them. Hide them with CSS rather than
+        // removing React-owned nodes, which could make React's next unmount fail.
+        document.body.classList.add("bat-disabled");
+        try {
+            await TranslationCache.getInstance().flush();
+        } catch (error) {
+            Logger.warn("AlwaysTranslate", "Failed to flush the translation cache while stopping", error);
+        }
     },
 
     patches: [
@@ -91,7 +109,7 @@ export default definePlugin({
 
     // TranslateHeaderButton is wrapped in an ErrorBoundary.
     renderTranslateButton() {
-        return <TranslateHeaderButton />;
+        return isNativeAvailable() ? <TranslateHeaderButton /> : null;
     },
 
     async onBeforeMessageSend(channelId, message) {

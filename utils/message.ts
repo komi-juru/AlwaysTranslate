@@ -74,6 +74,9 @@ const LANGUAGE_SCRIPTS: Record<string, RegExp> = {
     uk: /\p{Script=Cyrillic}/u
 };
 
+/** Languages written in Latin script: a script check cannot tell them apart from the source text. */
+const LATIN_SCRIPT_TARGETS = new Set(["cs", "da", "nl", "en", "fi", "fr", "de", "hu", "id", "it", "lt", "no", "pl", "pt", "ro", "es", "sv", "tr"]);
+
 /**
  * Whether text is clearly written in the target language already. Latin words (names, brands, abbreviations)
  * may appear alongside the native script, as long as at least a third of the letters are native.
@@ -95,14 +98,24 @@ export function isAlreadyInLanguage(text: string, target: string, asciiIsEnglish
 }
 
 /**
- * Whether text could already be written in the target language, so an API response that leaves it unchanged
- * can be a real translation. Text with no letter from any script the target uses was certainly not translated.
+ * Whether an API response that leaves the text unchanged can plausibly be a real translation.
+ * Latin-script targets (English, Spanish, French, ...) cannot be told apart from their source by script, so
+ * an unchanged echo is never accepted for them. Targets with a distinctive script require that script to
+ * dominate: a stray "API" does not make "API 사용법" English, and "안녕" does not make a mostly-English
+ * message Korean.
  */
 export function mayAlreadyBeInLanguage(text: string, target: string): boolean {
-    const script = LANGUAGE_SCRIPTS[target];
-    if (!script) return true;
+    if (LATIN_SCRIPT_TARGETS.has(target) || !LANGUAGE_SCRIPTS[target]) return false;
+    if (NATIVE_SCRIPTS[target]) return isAlreadyInLanguage(text, target);
     const letters = Array.from(proseOf(text).matchAll(/\p{L}/gu), match => match[0]);
-    return letters.some(letter => script.test(letter));
+    if (!letters.length) return false;
+    const script = LANGUAGE_SCRIPTS[target];
+    let native = 0;
+    for (const letter of letters) {
+        if (script.test(letter)) native++;
+        else if (!/[a-z]/i.test(letter)) return false;
+    }
+    return native * 3 >= letters.length;
 }
 
 /** Resolves the "auto" reading language to Discord's UI language. */

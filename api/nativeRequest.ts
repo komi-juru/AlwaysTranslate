@@ -6,9 +6,23 @@
 
 import { PluginNative } from "@utils/types";
 
-import { CANCEL_MESSAGE, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
+import { CANCEL_MESSAGE, DESKTOP_ONLY_MESSAGE, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
+import { getNativePlugin } from "./platform";
 
-const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
+type NativeBridge = PluginNative<typeof import("../native")>;
+
+function nativeBridge(): NativeBridge {
+    const bridge = getNativePlugin() as NativeBridge | null;
+    if (!bridge) throw new Error(DESKTOP_ONLY_MESSAGE);
+    return bridge;
+}
+
+function cancelNativeRequest(id: string) {
+    try {
+        const bridge = getNativePlugin() as NativeBridge | null;
+        void bridge?.batCancelRequest(id).catch(() => { });
+    } catch { }
+}
 
 /**
  * Runs a request in the main process and forwards cancellation to it. The main process enforces the timeout on
@@ -16,16 +30,17 @@ const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeo
  */
 export async function nativeRequest<T>(request: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
+    nativeBridge();
     const id = crypto.randomUUID();
     let rejectAbort!: (reason: Error) => void;
     const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
     const abort = () => {
-        void Native.batCancelRequest(id).catch(() => {});
+        cancelNativeRequest(id);
         rejectAbort(new Error(CANCEL_MESSAGE));
     };
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => {
-        void Native.batCancelRequest(id).catch(() => {});
+        cancelNativeRequest(id);
         rejectAbort(new Error(TIMEOUT_MESSAGE));
     }, TRANSLATION_TIMEOUT_MS);
     try {

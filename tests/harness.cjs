@@ -5,7 +5,7 @@
  */
 
 // Shared test setup. Run every test file from a Vencord checkout with:
-//   node --test "src/userplugins/AlwaysTranslate/tests/*.test.cjs"
+//   node --test "src/userplugins/alwaysTranslate/tests/*.test.cjs"
 "use strict";
 
 const assert = require("node:assert/strict");
@@ -17,7 +17,7 @@ const root = path.resolve(__dirname, "..");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 
-function environment(extra = {}) {
+function environment(extra = {}, options = {}) {
     const store = { geminiApiKey: "key", deepseekApiKey: "key", geminiModel: "gemini-a", deepseekModel: "deepseek-a", deepseekBaseUrl: "https://example.test", channelList: [], ...extra };
     const native = {};
     const dataStore = { values: new Map(), get: async key => dataStore.values.get(key), set: async (key, value) => { dataStore.values.set(key, structuredClone(value)); } };
@@ -40,12 +40,19 @@ function environment(extra = {}) {
         "api/notify.ts": { reportTranslationError() {}, showApiToast() {}, describeTranslationError: error => error?.backoffUntil ? error.message : load("api/errors.ts").describeApiError(error?.status ?? null, error?.code ?? null, error?.message ?? String(error)) },
         // translateBatch({ target, messages, targetLang, customPrompt }, signal)
         "api/batch.ts": { translateBatch: async ({ messages }) => messages.map(m => ({ id: m.id, text: "translated:" + m.text })) },
-        "@webpack/common": { useRef: value => ({ current: value }), useStateFromStores: (_, fn) => fn(), ApplicationStore: { getApplication: () => undefined } },
+        "@webpack/common": {
+            useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
+            useEffect: () => {},
+            useRef: value => ({ current: value }),
+            useStateFromStores: (_, fn) => fn(),
+            ApplicationStore: { getApplication: () => undefined }
+        },
         "electron": {}
     };
     const modules = new Map();
     const window = new EventTarget();
-    const document = { documentElement: { lang: "ko" }, body: { classList: { add() {}, remove() {} } } };
+    const elements = new Map();
+    const document = { documentElement: { lang: "ko" }, body: { classList: { add() {}, remove() {} } }, getElementById: id => elements.get(id) ?? null };
     function load(file) {
         if (mocks[file]) return mocks[file];
         if (modules.has(file)) return modules.get(file).exports;
@@ -59,10 +66,11 @@ function environment(extra = {}) {
             if (!path.extname(relative)) relative += ".ts";
             return load(relative);
         }
-        new Function("require", "module", "exports", "window", "VencordNative", "document", code)(localRequire, module, module.exports, window, { pluginHelpers: { AlwaysTranslate: native } }, document);
+        const bridge = options.web ? { pluginHelpers: {} } : { pluginHelpers: { AlwaysTranslate: native } };
+        new Function("require", "module", "exports", "window", "VencordNative", "document", code)(localRequire, module, module.exports, window, bridge, document);
         return module.exports;
     }
-    return { store, native, dataStore, mocks, load, window };
+    return { store, native, dataStore, mocks, load, window, document, elements };
 }
 
 function task(id, text = id, messageId = "123456789012345678") {
@@ -78,7 +86,7 @@ function task(id, text = id, messageId = "123456789012345678") {
 function outgoingEnvironment() {
     const e = environment({ translateOutgoing: true, previewOutgoing: true, targetLang: "ko", translationEngine: "gemini", channelList: [{ id: "123", lang: "en" }] });
     let selected = "123", draft = "안녕하세요", calls = 0, notices = [];
-    const actions = [], requests = [], pending = deferred();
+    const actions = [], requests = [], pending = deferred(), outgoingWrites = [];
     Object.assign(e.mocks["@webpack/common"], {
         SelectedChannelStore: { getChannelId: () => selected },
         DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => draft, addChangeListener() {}, removeChangeListener() {} },
@@ -89,9 +97,9 @@ function outgoingEnvironment() {
     });
     e.mocks["api/translate.ts"] = { safeTranslate: (...args) => { calls++; requests.push(args); return pending.promise; } };
     e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
-    e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing() {} }) } };
+    e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({ setOutgoing: (...args) => outgoingWrites.push(args) }) } };
     const handler = e.load("api/outgoing.ts");
-    return { ...e, ...handler, pending, actions, requests, notices, get draft() { return draft; }, get calls() { return calls; },
+    return { ...e, ...handler, pending, actions, requests, notices, outgoingWrites, get draft() { return draft; }, get calls() { return calls; },
         select: channel => { selected = channel; }, edit: text => { draft = text; } };
 }
 

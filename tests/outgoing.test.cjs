@@ -45,8 +45,10 @@ test("preview cancels the send, preserves attachments and sends reviewed text wi
     assert.equal(message.content, "안녕하세요"); assert.equal(message.attachments.length, 1);
     t.mock.timers.tick(1); assert.equal(e.draft, "Hello");
     assert.deepEqual(e.actions.map(a => a[0]), ["CLEAR_TEXT", "INSERT_TEXT"]);
+    assert.deepEqual(e.outgoingWrites, [], "showing a preview is not a send and must not create an outgoing identity yet");
     assert.equal(await e.handleOutgoingTranslation("123", { content: "Hello" }, () => true), undefined);
     assert.equal(e.calls, 1);
+    assert.deepEqual(e.outgoingWrites, [["123", "Hello", "안녕하세요"]], "the identity is recorded when the preview is actually sent");
 });
 
 test("preview never overwrites a different channel, changed draft or stopped plugin", async t => {
@@ -73,13 +75,14 @@ test("outgoing translation cancels on failure or stop; preview-off replaces text
         else e.pending.resolve(mode === "empty" ? null : "Hello");
         assert.deepEqual(await result, mode === "send" ? undefined : { cancel: true });
         assert.equal(message.content, mode === "send" ? "Hello" : "안녕하세요");
+        assert.deepEqual(e.outgoingWrites, mode === "send" ? [["123", "Hello", "안녕하세요"]] : []);
     }
 });
 
 test("automatic rendering follows channel engines and scope and retains own outgoing originals", () => {
     const e = environment({ translationEngine: "deepseek", targetLang: "ko", skipOwnMessages: true,
         manualTranslationEngine: "gemini", channelList: [] });
-    let parserOptions;
+    let parserOptions, outgoingArgs;
     let execution, allowed = true, engine, failure = null, retries = 0;
     e.mocks["settings.ts"].settings.use = () => e.store;
     e.mocks["settings.ts"].getChannelConfig = () => ({ allowed, config: engine ? { engine } : null });
@@ -97,7 +100,7 @@ test("automatic rendering follows channel engines and scope and retains own outg
     e.mocks["utils/cache.ts"] = { TranslationCache: { getInstance: () => ({
         getDisplayed: () => undefined,
         peek: key => key.includes('"gemini"') ? "old manual translation" : undefined,
-        getOutgoing: () => "my original message"
+        getOutgoing: (...args) => { outgoingArgs = args; return "my original message"; }
     }) } };
     const { TranslationAccessoryContent: TranslationAccessory } = e.load("components/TranslationAccessory.tsx");
     const message = { id: "123456789012345678", channel_id: "123", content: "hello", author: { id: "other" } };
@@ -109,6 +112,7 @@ test("automatic rendering follows channel engines and scope and retains own outg
     engine = "deepseek"; allowed = false; assert.equal(TranslationAccessory({ message }), null); assert.equal(execution.allowed, false);
     allowed = true; message.author.id = "me"; assert.ok(TranslationAccessory({ message }));
     assert.equal(execution.skipMessage, true); assert.equal(execution.cachedTranslated, "my original message");
+    assert.deepEqual(outgoingArgs, ["123", "hello", message.id], "the accessory identifies the message, not just its text");
     message.author.id = "other"; failure = "API rate limit exceeded";
     const retryButton = TranslationAccessory({ message });
     assert.equal(retryButton.type, "button"); assert.equal(retryButton.props.title, failure);
@@ -188,6 +192,50 @@ test("Auto outgoing blocks an undetected language; explicit languages bypass det
     assert.equal(e.requests[0][1].targetLang, "en");
 });
 
+test("Auto detection failures are reported and keep the draft", async () => {
+    const e = outgoingEnvironment(); e.store.channelList[0].lang = "auto";
+    e.load("api/detectLanguage.ts").detectOutgoingLanguage = async () => {
+        throw Object.assign(Error("Network connection failed"), { status: -1 });
+    };
+    const message = { content: "안녕하세요" };
+    assert.deepEqual(await e.handleOutgoingTranslation("123", message, () => true), { cancel: true });
+    assert.equal(message.content, "안녕하세요"); assert.equal(e.calls, 0);
+    assert.equal(e.notices.length, 1); assert.match(e.notices[0], /detect/i); assert.match(e.notices[0], /network/i);
+});
+
+test("an Auto-detection timeout pauses the provider instead of retrying on the next send", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const e = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini",
+        geminiApiKey: "key", channelList: [{ id: "123", lang: "auto" }] });
+    delete e.mocks["api/notify.ts"]; delete e.mocks["api/batch.ts"];
+    let calls = 0;
+    e.native.batGeminiFetch = () => { calls++; return new Promise(() => { }); };
+    e.native.batCancelRequest = async () => { };
+    e.mocks["@webpack/common"].MessageStore = {
+        getMessages: () => ({ _array: [{ id: "100", content: "こんにちは、元気ですか", author: { id: "other" } }], _after: { _messages: [] }, hasMoreAfter: false })
+    };
+    e.mocks["@webpack/common"].UserStore = { getCurrentUser: () => ({ id: "me" }) };
+    const notices = [];
+    Object.assign(e.mocks["@webpack/common"], {
+        DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "안녕하세요" }, SelectedChannelStore: { getChannelId: () => "123" }
+    });
+    e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
+    const outgoing = e.load("api/outgoing.ts");
+
+    const first = outgoing.handleOutgoingTranslation("123", { content: "안녕하세요" }, () => true);
+    await tick(); assert.equal(calls, 1);
+    t.mock.timers.tick(60000);
+    assert.deepEqual(await first, { cancel: true });
+    assert.equal(notices.length, 1); assert.match(notices[0], /timed out/);
+
+    // The timeout was recorded against the detection target, so the next send pauses before the network.
+    const second = outgoing.handleOutgoingTranslation("123", { content: "안녕하세요" }, () => true);
+    assert.deepEqual(await second, { cancel: true });
+    assert.equal(calls, 1, "detection is paused after the timeout, so no second network request is made");
+    assert.equal(notices.length, 2); assert.match(notices[1], /Try again|timed out/i);
+    outgoing.resetOutgoingTranslations();
+});
+
 test("stopping or timing out Auto detection cancels the send and the detection request", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     for (const stop of [true, false]) {
@@ -198,6 +246,8 @@ test("stopping or timing out Auto detection cancels the send and the detection r
         const sending = e.handleOutgoingTranslation("123", { content: "안녕하세요" }, () => active);
         if (stop) { active = false; e.resetOutgoingTranslations(); } else t.mock.timers.tick(60000);
         assert.deepEqual(await sending, { cancel: true }); assert.equal(signal.aborted, true); assert.equal(e.calls, 0);
+        if (stop) assert.deepEqual(e.notices, [], "stopping the plugin stays quiet");
+        else { assert.equal(e.notices.length, 1); assert.match(e.notices[0], /detect/i); assert.match(e.notices[0], /timed out/); }
     }
 });
 
@@ -233,7 +283,7 @@ test("unchanged successful outgoing translations send the original without a pre
     }
 });
 
-test("outgoing responses that only echo the source never send the untranslated message", async () => {
+test("outgoing responses that only echo the source are kept back with clear feedback", async () => {
     for (const preview of [false, true]) {
         const e = outgoingEnvironment(); e.store.previewOutgoing = preview;
         const message = { content: "안녕하세요" };
@@ -241,7 +291,7 @@ test("outgoing responses that only echo the source never send the untranslated m
         e.pending.resolve("안녕하세요");
         assert.deepEqual(await pending, { cancel: true });
         assert.equal(message.content, "안녕하세요");
-        assert.deepEqual(e.notices, []);
+        assert.equal(e.notices.length, 1); assert.match(e.notices[0], /unchanged/);
     }
 });
 
@@ -257,7 +307,42 @@ test("an echoed batch response keeps the draft for English channels", async () =
     e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => messages.map(m => ({ id: m.id, text: m.text }));
     const message = { content: "안녕하세요" };
     assert.deepEqual(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
-    assert.equal(message.content, "안녕하세요"); assert.deepEqual(notices, []);
+    assert.equal(message.content, "안녕하세요"); assert.equal(notices.length, 1); assert.match(notices[0], /unchanged/);
+});
+
+test("protected-content damage after a successful worker response is reported without sending", async () => {
+    const e = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini",
+        geminiApiKey: "key", channelList: [{ id: "123", lang: "en" }] });
+    const original = "こんにちは https://example.test", notices = [];
+    Object.assign(e.mocks["@webpack/common"], {
+        DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => original }, SelectedChannelStore: { getChannelId: () => "123" }
+    });
+    e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
+    let calls = 0;
+    e.mocks["api/batch.ts"].translateBatch = async ({ messages }) => {
+        calls++; return messages.map(m => ({ id: m.id, text: "Hello" })); // drops the link placeholder
+    };
+    const message = { content: original };
+    assert.deepEqual(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
+    assert.equal(calls, 1); assert.equal(message.content, original);
+    assert.equal(notices.length, 1); assert.match(notices[0], /damaged|link or code|placeholder/i);
+    assert.equal(message.content.includes("Hello"), false);
+});
+
+test("a worker-reported provider failure produces exactly one outgoing toast", async () => {
+    const e = environment({ translateOutgoing: true, previewOutgoing: false, translationEngine: "gemini",
+        geminiApiKey: "key", channelList: [{ id: "123", lang: "en" }] });
+    delete e.mocks["api/notify.ts"]; delete e.mocks["api/batch.ts"];
+    const notices = [];
+    Object.assign(e.mocks["@webpack/common"], {
+        DraftType: { ChannelMessage: 0 }, DraftStore: { getDraft: () => "안녕하세요" }, SelectedChannelStore: { getChannelId: () => "123" }
+    });
+    e.mocks["utils/toast.ts"] = { toast: text => notices.push(text) };
+    e.native.batGeminiFetch = async () => ({ ok: false, status: 500, data: '{"error":{"message":"server unavailable"}}', retryAfter: null });
+    const message = { content: "안녕하세요" };
+    assert.deepEqual(await e.load("api/outgoing.ts").handleOutgoingTranslation("123", message, () => true), { cancel: true });
+    assert.equal(message.content, "안녕하세요");
+    assert.equal(notices.length, 1); assert.match(notices[0], /Gemini: API server unavailable/);
 });
 
 test("unexpected failures and broken toasts never let the outgoing message fall through", async () => {
@@ -350,7 +435,7 @@ test("outgoing messages preserve mentions and emojis regardless of appearance se
  }
 });
 
-test("outgoing failures silently preserve the unsent message", async () => {
+test("outgoing failures preserve the draft and report errors not already reported by the worker", async () => {
  for(const error of [
  Error('Invalid API response: missing translations'),
  Error('Invalid API key'),
@@ -361,8 +446,12 @@ test("outgoing failures silently preserve the unsent message", async () => {
  const e=outgoingEnvironment(),message={content:'안녕하세요'};
  const pending=e.handleOutgoingTranslation('123',message,()=>true);e.pending.reject(error);
  assert.deepEqual(await pending,{cancel:true});assert.equal(message.content,'안녕하세요');
- assert.deepEqual(e.notices,[]);
+ assert.equal(e.notices.length,1);assert.ok(e.notices[0].length>0);
  }
+ // A worker-reported error already showed a toast; the outgoing path must not show a second one.
+ const e=outgoingEnvironment(),error=Error('Network connection failed');e.load('api/errors.ts').markErrorReported(error);
+ const message={content:'안녕하세요'},pending=e.handleOutgoingTranslation('123',message,()=>true);e.pending.reject(error);
+ assert.deepEqual(await pending,{cancel:true});assert.equal(message.content,'안녕하세요');assert.deepEqual(e.notices,[]);
 });
 
 test("incoming and outgoing paths share one definition of text already in the target language", () => {
@@ -372,4 +461,92 @@ test("incoming and outgoing paths share one definition of text already in the ta
     }
     for (const [text, lang] of [["hello everyone 안녕", "ko"], ["你好", "ja"], ["안녕 Привет", "ko"], ["Bonjour", "en"]]) assert.equal(isAlreadyInLanguage(text, lang), false);
     assert.equal(isAlreadyInLanguage("Bonjour", "en", true), true);
+});
+
+test("mixed-script echoes are never accepted as translations, with or without preview", async () => {
+    for (const [target, original] of [["en", "API 사용법"], ["ko", "hello everyone 안녕"], ["es", "Hello"], ["fr", "Hello, how are you?"]]) {
+        for (const preview of [false, true]) {
+            const e = outgoingEnvironment(); e.store.previewOutgoing = preview; e.store.channelList[0].lang = target;
+            const message = { content: original };
+            const pending = e.handleOutgoingTranslation("123", message, () => true);
+            e.pending.resolve(original);
+            assert.deepEqual(await pending, { cancel: true });
+            assert.equal(message.content, original);
+            assert.equal(e.notices.length, 1); assert.match(e.notices[0], /unchanged/);
+            if (preview) assert.deepEqual(e.actions, []);
+            e.resetOutgoingTranslations();
+        }
+    }
+});
+
+test("unchanged text is accepted only for a distinctive target script, never for an ambiguous Latin target", () => {
+    const { mayAlreadyBeInLanguage } = environment().load("utils/message.ts");
+    assert.equal(mayAlreadyBeInLanguage("  Привет https://example.test  ", "ru"), true);
+    assert.equal(mayAlreadyBeInLanguage("Привет Discord", "ru"), true);
+    assert.equal(mayAlreadyBeInLanguage("Hello there", "en"), false);
+    assert.equal(mayAlreadyBeInLanguage("Hello", "es"), false);
+    assert.equal(mayAlreadyBeInLanguage("Bonjour", "fr"), false);
+    assert.equal(mayAlreadyBeInLanguage("API 사용법", "en"), false);
+    assert.equal(mayAlreadyBeInLanguage("hello everyone 안녕", "ko"), false);
+    assert.equal(mayAlreadyBeInLanguage("hello everyone こんにちは", "ja"), false);
+});
+
+test("ignorePrefix skips translation without cutting the prefix out of the message", async () => {
+    const e = outgoingEnvironment(); e.store.previewOutgoing = false;
+    for (const prefix of ["!", "?"]) {
+        e.store.ignorePrefix = prefix;
+        const message = { content: prefix + "안녕하세요" };
+        assert.equal(await e.handleOutgoingTranslation("123", message, () => true), undefined);
+        assert.equal(message.content, prefix + "안녕하세요");
+        assert.equal(e.calls, 0); assert.deepEqual(e.notices, []);
+        e.resetOutgoingTranslations();
+    }
+});
+
+test("a second send while translation is pending is kept with feedback instead of silently ignored", async () => {
+    const e = outgoingEnvironment(); e.store.previewOutgoing = false;
+    const firstMessage = { content: "안녕하세요" };
+    const first = e.handleOutgoingTranslation("123", firstMessage, () => true);
+    await tick();
+    const secondMessage = { content: "반갑습니다" };
+    assert.deepEqual(await e.handleOutgoingTranslation("123", secondMessage, () => true), { cancel: true });
+    assert.equal(secondMessage.content, "반갑습니다"); assert.equal(e.calls, 1);
+    assert.equal(e.notices.length, 1); assert.match(e.notices[0], /already being prepared/);
+    e.pending.resolve("Hello"); assert.equal(await first, undefined); assert.equal(firstMessage.content, "Hello");
+    e.resetOutgoingTranslations();
+});
+
+test("an empty translation keeps the draft and tells the user", async () => {
+    const e = outgoingEnvironment(); e.store.previewOutgoing = false;
+    const message = { content: "안녕하세요" };
+    const pending = e.handleOutgoingTranslation("123", message, () => true);
+    e.pending.resolve(null);
+    assert.deepEqual(await pending, { cancel: true });
+    assert.equal(message.content, "안녕하세요");
+    assert.equal(e.notices.length, 1); assert.match(e.notices[0], /no result/);
+    e.resetOutgoingTranslations();
+});
+
+test("a failed preview insertion restores the original draft and reports the failure", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const e = outgoingEnvironment(); let insertAttempts = 0;
+    Object.assign(e.mocks["@webpack/common"].ComponentDispatch, {
+        dispatchToLastSubscribed: (event, data) => {
+            e.actions.push([event, data]);
+            if (event === "CLEAR_TEXT") { e.edit(""); return; }
+            insertAttempts++;
+            if (insertAttempts === 1) throw Error("insert failed");
+            e.edit(e.draft + data.rawText);
+        }
+    });
+    const message = { content: "안녕하세요" };
+    const pending = e.handleOutgoingTranslation("123", message, () => true);
+    e.pending.resolve("Hello"); assert.deepEqual(await pending, { cancel: true });
+    t.mock.timers.tick(1);
+
+    assert.equal(insertAttempts, 2, "the original draft is inserted back after the failed translation insert");
+    assert.equal(e.draft, "안녕하세요"); assert.equal(message.content, "안녕하세요");
+    assert.deepEqual(e.actions.map(action => action[0]), ["CLEAR_TEXT", "INSERT_TEXT", "CLEAR_TEXT", "INSERT_TEXT"]);
+    assert.equal(e.notices.length, 1); assert.match(e.notices[0], /restored/);
+    e.resetOutgoingTranslations();
 });

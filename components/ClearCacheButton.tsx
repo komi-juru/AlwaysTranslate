@@ -5,30 +5,59 @@
  */
 
 import { Button } from "@components/Button";
-import { useState } from "@webpack/common";
+import { useEffect, useState } from "@webpack/common";
 
 import { clearBackoff } from "../api/backoff";
 import { settings } from "../settings";
 import { TranslationCache } from "../utils/cache";
+import { Logger } from "../utils/logger";
 import { toast } from "../utils/toast";
 import { Section } from "./ui";
 
 export function ClearCacheButton() {
-    const [count, setCount] = useState(() => TranslationCache.getInstance().getTotalCount());
+    const cache = TranslationCache.getInstance();
+    const [count, setCount] = useState(() => cache.getTotalCount());
+    const [clearing, setClearing] = useState(false);
+
+    useEffect(() => {
+        setCount(cache.getTotalCount());
+        return cache.subscribe(() => setCount(cache.getTotalCount()));
+    }, [cache]);
+
+    const clear = async () => {
+        if (clearing) return;
+        setClearing(true);
+        let notify: (text: string, variant?: "success" | "critical") => void = () => { };
+        try {
+            notify = (text, variant) => {
+                try { toast(text, variant); } catch (error) { Logger.warn("Cache", "Failed to show a clear-cache notification", error); }
+            };
+            // clearAll removes memory immediately and resolves only after the empty snapshot has been written.
+            const saved = cache.clearAll();
+            clearBackoff();
+            settings.store._cacheVersion = (settings.store._cacheVersion || 0) + 1;
+            setCount(cache.getTotalCount());
+            if (!(await saved)) {
+                notify("Translation memory was cleared, but saving the empty cache failed. Try Clear All again in a moment.", "critical");
+                return;
+            }
+            notify("All translation caches have been cleared.", "success");
+        } catch (error) {
+            Logger.warn("Cache", "Failed to clear the translation cache", error);
+            notify("Couldn't clear the translation caches. Please try again.", "critical");
+        } finally {
+            setClearing(false);
+        }
+    };
 
     return (
-        <Section title="Clear Cache" description="Clears all saved translation data from memory and storage.">
+        <Section title="Clear Cache">
             <Button
                 variant="dangerPrimary"
-                onClick={() => {
-                    TranslationCache.getInstance().clearAll();
-                    clearBackoff();
-                    settings.store._cacheVersion = (settings.store._cacheVersion || 0) + 1;
-                    setCount(0);
-                    toast("All translation caches have been cleared.", "success");
-                }}
+                disabled={clearing}
+                onClick={clear}
             >
-                Clear All Caches ({count})
+                {clearing ? "Clearing..." : `Clear All Caches (${count})`}
             </Button>
         </Section>
     );

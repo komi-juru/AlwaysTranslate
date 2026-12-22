@@ -7,41 +7,13 @@
 import { BATCH_DEBOUNCE_MS } from "../constants";
 import { batchTranslationTasks } from "../utils/batching";
 import { Logger } from "../utils/logger";
+import { recordRequestFailure, requestScope } from "./backoff";
 import { translateBatch } from "./batch";
-import { TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
+import { buildConversationContext } from "./context";
+import { CANCEL_MESSAGE, markErrorReported, QUEUE_TIMEOUT_MESSAGE, QUEUE_TIMEOUT_MS, TIMEOUT_MESSAGE, TRANSLATION_TIMEOUT_MS } from "./errors";
 import { reportTranslationError, showApiToast } from "./notify";
-import { PROVIDERS, type ProviderTarget } from "./providers";
+import { type Provider, type ProviderTarget } from "./providers";
 import { AI_REQUEST_CONCURRENCY, aiRequestLimiters } from "./requestLimiter";
-
-/**
- * Gives a task its deadline: if it is not finished within the translation timeout (queue time included),
- * it fails and its request is cancelled. Also makes resolve/reject settle only once, and reports failures
- * (including an empty result) so sibling chunks of the same message can be cancelled.
- */
-function limitTask(task: TranslationTask, expire: () => void, fail: (error: Error) => void) {
-    const { resolve, reject } = task;
-    let settled = false;
-    const timer = setTimeout(() => {
-        if (settled) return;
-        task.reject(new Error(TIMEOUT_MESSAGE));
-        expire();
-        showApiToast(task.target.provider, TIMEOUT_MESSAGE);
-    }, TRANSLATION_TIMEOUT_MS);
-    task.resolve = result => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(result);
-        if (!result) fail(new Error("Translation returned no result"));
-    };
-    task.reject = error => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(error);
-        fail(error);
-    };
-}
 
 export interface TranslationTask {
     id: string;
@@ -52,51 +24,78 @@ export interface TranslationTask {
     text: string;
     targetLang: string;
     dmPrompt: string;
+    tone?: string;
+    glossary?: string;
     target: ProviderTarget;
     resolve(result: string): void;
     reject(error: Error): void;
     status?: "QUEUED" | "PROCESSING";
     queuedAt?: number;
+    /** True once the batch has acquired a request slot and its request deadline is running. */
+    started?: boolean;
 }
 
 type WorkerState = "IDLE" | "ACCUMULATING" | "PROCESSING";
 
 /**
- * Batches the translations of one channel. Messages arriving within a short window share one request per
- * provider and settings; each provider has its own queue, so a slow or rate-limited provider never blocks another.
+ * Schedules translation batches for one channel.
+ *
+ * Each provider gets its own small scheduler: up to AI_REQUEST_CONCURRENCY batches may run for it at once.
+ * A slow provider therefore never holds up a fast one, and messages arriving while a request is running are
+ * dispatched as soon as their own batch window ends and a slot is free. Request deadlines start when the
+ * request is actually sent, not while it waits in a queue; a separate long queue deadline still bounds waits.
  */
 export class AiChannelWorker {
     public channelId: string;
     public registry = new Map<string, TranslationTask>();
     public state: WorkerState = "IDLE";
     private timer: NodeJS.Timeout | null = null;
+    private queueTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private activeBatches = new Map<AbortController, Set<string>>();
+    private activeByProvider = new Map<Provider, number>();
     private generation = 0;
 
     constructor(channelId: string) {
         this.channelId = channelId;
     }
 
-    private hasQueued() {
-        for (const task of this.registry.values()) if (task.status === "QUEUED") return true;
-        return false;
-    }
-
     public enqueue(task: TranslationTask) {
-        limitTask(task, () => {
-            this.removeTask(task.id);
-            if (this.registry.size === 0) this.reset();
-        }, error => this.cancelSiblings(task, error));
         task.status = "QUEUED";
         task.queuedAt = Date.now();
         this.registry.set(task.id, task);
+        const timer = setTimeout(() => this.expireQueued(task), QUEUE_TIMEOUT_MS);
+        this.queueTimers.set(task.id, timer);
         this.schedule();
     }
 
-    private removeTask(id: string) {
+    private expireQueued(task: TranslationTask) {
+        this.queueTimers.delete(task.id);
+        if (this.registry.get(task.id) !== task || task.started) return;
+        const error = new Error(QUEUE_TIMEOUT_MESSAGE);
+        this.cancelSiblings(task, error);
+        task.reject(error);
+        this.removeTask(task.id, error);
+        try {
+            showApiToast(task.target.provider, QUEUE_TIMEOUT_MESSAGE);
+        } catch (toastError) {
+            Logger.warn("Translate", "Failed to report queue timeout", toastError);
+        } finally {
+            markErrorReported(error);
+        }
+        this.refreshState();
+        this.schedule();
+        this.cleanupIfIdle();
+    }
+
+    private removeTask(id: string, reason?: Error, abortBatch = true) {
         this.registry.delete(id);
+        const queueTimer = this.queueTimers.get(id);
+        if (queueTimer) {
+            clearTimeout(queueTimer);
+            this.queueTimers.delete(id);
+        }
         for (const [controller, ids] of this.activeBatches) {
-            if (ids.delete(id) && ids.size === 0) controller.abort();
+            if (ids.delete(id) && ids.size === 0 && abortBatch) controller.abort(reason ?? new Error(CANCEL_MESSAGE));
         }
     }
 
@@ -104,114 +103,228 @@ export class AiChannelWorker {
         if (!task.groupId || this.registry.get(task.id) !== task) return;
         const siblings = Array.from(this.registry.values()).filter(other => other !== task && other.groupId === task.groupId);
         // Remove all siblings first so their rejection cannot recursively cancel the group.
-        for (const sibling of siblings) this.removeTask(sibling.id);
+        for (const sibling of siblings) this.removeTask(sibling.id, error);
         for (const sibling of siblings) sibling.reject(error);
     }
 
-    private schedule() {
-        if (this.registry.size === 0) {
-            if (this.timer) clearTimeout(this.timer);
+    private activeFor(provider: Provider) {
+        return this.activeByProvider.get(provider) ?? 0;
+    }
+
+    private hasCapacityForQueued() {
+        for (const task of this.registry.values()) {
+            if (task.status === "QUEUED" && this.activeFor(task.target.provider) < AI_REQUEST_CONCURRENCY) return true;
+        }
+        return false;
+    }
+
+    private refreshState() {
+        if (this.activeBatches.size > 0) this.state = "PROCESSING";
+        else if (this.timer || Array.from(this.registry.values()).some(task => task.status === "QUEUED")) this.state = "ACCUMULATING";
+        else this.state = "IDLE";
+    }
+
+    private cleanupIfIdle() {
+        if (this.registry.size || this.activeBatches.size) return;
+        if (this.timer) {
+            clearTimeout(this.timer);
             this.timer = null;
-            this.state = "IDLE";
-            if (aiWorkers.get(this.channelId) === this) aiWorkers.delete(this.channelId);
+        }
+        this.state = "IDLE";
+        if (aiWorkers.get(this.channelId) === this) aiWorkers.delete(this.channelId);
+    }
+
+    private schedule() {
+        if (this.registry.size === 0 && this.activeBatches.size === 0) {
+            this.cleanupIfIdle();
             return;
         }
-        // A fixed window from the oldest queued message: later messages join the batch without delaying it.
-        if (this.state === "PROCESSING" || this.timer) return;
+        if (this.timer) return;
         let oldest = Infinity;
         for (const task of this.registry.values()) {
             if (task.status === "QUEUED") oldest = Math.min(oldest, task.queuedAt ?? Date.now());
         }
-        if (oldest === Infinity) return;
-        this.state = "ACCUMULATING";
-        // Work that already waited while a request was running is not delayed again.
-        const delay = oldest + BATCH_DEBOUNCE_MS - Date.now();
-        if (delay <= 0) {
-            void this.process();
+        if (oldest === Infinity) {
+            this.refreshState();
             return;
         }
-        this.timer = setTimeout(() => {
-            this.timer = null;
-            void this.process();
+        const delay = oldest + BATCH_DEBOUNCE_MS - Date.now();
+        if (delay <= 0) {
+            // Work that has waited long enough is sent at once when a slot is free; otherwise a finishing
+            // batch will pick it up. Never loop here: dispatchQueued calls schedule() when it is done.
+            if (this.hasCapacityForQueued()) this.dispatchQueued(false);
+            else this.refreshState();
+            return;
+        }
+        this.refreshState();
+        const timer = setTimeout(() => {
+            if (this.timer === timer) this.timer = null;
+            // The window whose timer fired has ended; every queued task joins this dispatch (the same
+            // fixed-window behavior as before). Fake-timer tests may not have advanced Date.now().
+            this.dispatchQueued(true);
         }, delay);
+        this.timer = timer;
     }
 
-    private async process() {
-        if (this.registry.size === 0 || this.state === "PROCESSING") return;
-        const { generation } = this;
-        const currentTasks = Array.from(this.registry.values()).filter(task => task.status === "QUEUED");
-        if (!currentTasks.length) return;
-        currentTasks.forEach(task => { task.status = "PROCESSING"; });
-        this.state = "PROCESSING";
+    /** Dispatches batches whose accumulation window has passed, or every queued batch when forced. */
+    private dispatchQueued(force: boolean) {
+        const now = Date.now();
+        const queued = Array.from(this.registry.values())
+            .filter(task => task.status === "QUEUED")
+            .sort((a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0));
+        if (!queued.length) {
+            this.refreshState();
+            this.cleanupIfIdle();
+            return;
+        }
+        // A fixed window from the oldest message: everything still queued when it ends joins the batch, so a
+        // message arriving one millisecond before the deadline is not pushed into a second request.
+        const oldest = queued[0].queuedAt ?? now;
+        if (!force && oldest + BATCH_DEBOUNCE_MS > now) {
+            this.refreshState();
+            return;
+        }
 
+        const { generation } = this;
         const grouped = new Map<string, TranslationTask[]>();
-        for (const task of currentTasks) {
-            const key = JSON.stringify([task.targetLang, task.dmPrompt, task.target]);
+        for (const task of queued) {
+            const key = JSON.stringify([task.targetLang, task.dmPrompt, task.tone ?? "", task.glossary ?? "", task.target]);
             if (!grouped.has(key)) grouped.set(key, []);
             grouped.get(key)!.push(task);
         }
-        const order = new Map(currentTasks.map((task, index) => [task, index]));
+        const order = new Map(queued.map((task, index) => [task, index]));
         const batches = Array.from(grouped.values()).flatMap(tasks => batchTranslationTasks(tasks));
         batches.sort((a, b) => order.get(a[0])! - order.get(b[0])!);
-        const queues = PROVIDERS.map(provider => batches.filter(batch => batch[0].target.provider === provider));
-        await Promise.all(queues.flatMap(queue => {
-            let next = 0;
-            const consume = async () => {
-                while (next < queue.length && generation === this.generation) {
-                    await this.processBatch(queue[next++], generation);
-                }
-            };
-            return Array.from({ length: Math.min(queue.length, AI_REQUEST_CONCURRENCY) }, consume);
-        }));
-        if (generation !== this.generation) return;
 
-        this.state = "IDLE";
+        const capacity = new Map<Provider, number>();
+        const selected: TranslationTask[][] = [];
+        for (const batch of batches) {
+            const { provider } = batch[0].target;
+            const available = AI_REQUEST_CONCURRENCY - this.activeFor(provider) - (capacity.get(provider) ?? 0);
+            if (available <= 0) continue;
+            capacity.set(provider, (capacity.get(provider) ?? 0) + 1);
+            selected.push(batch);
+        }
+        if (!selected.length) {
+            this.refreshState();
+            return;
+        }
+
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        for (const batch of selected) {
+            for (const task of batch) {
+                task.status = "PROCESSING";
+            }
+            const { provider } = batch[0].target;
+            this.activeByProvider.set(provider, this.activeFor(provider) + 1);
+        }
+        for (const batch of selected) void this.runBatch(batch, generation);
+        this.refreshState();
         this.schedule();
     }
 
-    private async processBatch(batch: TranslationTask[], generation: number) {
+    private async runBatch(batch: TranslationTask[], generation: number) {
+        const { targetLang, dmPrompt, tone, glossary, target } = batch[0];
+        const { provider } = target;
         const isLive = (task: TranslationTask) => this.registry.get(task.id) === task;
-        if (generation !== this.generation || !batch.some(isLive)) return;
-        const { targetLang, dmPrompt, target } = batch[0];
         const controller = new AbortController();
-        this.activeBatches.set(controller, new Set(batch.filter(isLive).map(task => task.id)));
-        const limiter = aiRequestLimiters[target.provider];
         let release: (() => void) | null = null;
         let onAbort: (() => void) | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
         try {
-            release = await limiter.acquire(controller.signal);
+            if (generation !== this.generation) return;
+            const live = batch.filter(isLive);
+            if (!live.length) return;
+            this.activeBatches.set(controller, new Set(live.map(task => task.id)));
+            this.refreshState();
+
+            release = await aiRequestLimiters[provider].acquire(controller.signal);
             if (!release || generation !== this.generation || !batch.some(isLive)) return;
-            // Requests should honor the signal themselves; this makes sure a batch never outlives its cancellation.
+
+            // The queue deadline covered the wait for a slot; from here on the request deadline applies.
+            for (const task of batch) {
+                task.started = true;
+                const queueTimer = this.queueTimers.get(task.id);
+                if (queueTimer) {
+                    clearTimeout(queueTimer);
+                    this.queueTimers.delete(task.id);
+                }
+            }
+            // The deadline starts only now, when the request is actually being sent.
+            timer = setTimeout(() => {
+                timedOut = true;
+                controller.abort(new Error(TIMEOUT_MESSAGE));
+            }, TRANSLATION_TIMEOUT_MS);
             const aborted = new Promise<never>((_, reject) => {
-                onAbort = () => reject(new Error("Translation timed out or cancelled"));
+                onAbort = () => reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error(CANCEL_MESSAGE));
                 controller.signal.addEventListener("abort", onAbort, { once: true });
             });
-            const messages = batch.filter(isLive).map(task => ({ id: task.id, text: task.text }));
-            const request = translateBatch({ target, messages, targetLang, customPrompt: dmPrompt }, controller.signal);
+            const liveTasks = batch.filter(isLive);
+            const messages = liveTasks.map(task => ({ id: task.id, text: task.text }));
+            const context = buildConversationContext(this.channelId, liveTasks.map(t => t.messageId).filter(Boolean));
+            const request = translateBatch({ target, messages, targetLang, customPrompt: dmPrompt, tone, glossary, context }, controller.signal);
             const results = await Promise.race([request, aborted]);
             if (generation !== this.generation) return;
+
             const resultMap = new Map(results.map(result => [result.id, result.text]));
-            for (const task of batch.filter(isLive)) {
-                task.resolve(resultMap.get(task.id) || "");
-                this.registry.delete(task.id);
+            for (const task of batch) {
+                if (!isLive(task)) continue;
+                const text = resultMap.get(task.id) || "";
+                task.resolve(text);
+                if (!text) this.cancelSiblings(task, new Error("Translation returned no result"));
+                // A completed request must not be aborted: that would notify its signal listeners twice.
+                this.removeTask(task.id, undefined, false);
             }
         } catch (error) {
-            if (generation !== this.generation || !batch.some(isLive)) return;
-            const reason = error instanceof Error ? error.message : String(error);
-            Logger.error("Translate", "AI batch translation error", error);
-            for (const task of batch.filter(isLive)) {
-                task.reject(new Error(reason));
-                this.registry.delete(task.id);
+            if (generation !== this.generation) return;
+            const failureError = timedOut ? new Error(TIMEOUT_MESSAGE) : error instanceof Error ? error : new Error(String(error));
+            const live = batch.filter(isLive);
+            if (!live.length && !timedOut) return;
+
+            if (timedOut) {
+                let failureState: ReturnType<typeof recordRequestFailure>;
+                try {
+                    failureState = recordRequestFailure(requestScope(target), failureError);
+                } catch (backoffError) {
+                    Logger.warn("Translate", "Failed to record a timeout in backoff", backoffError);
+                }
+                if (failureState) {
+                    // Let the toast use the pause-aware cooldown and describe a paused request correctly.
+                    Object.assign(failureError, { backoffUntil: failureState.until, backoffReason: failureState.reason });
+                }
+            }
+            Logger.error("Translate", "AI batch translation error", failureError);
+            for (const task of live) {
+                if (!isLive(task)) continue;
+                task.reject(failureError);
+                this.cancelSiblings(task, failureError);
+                this.removeTask(task.id, failureError);
             }
             try {
-                reportTranslationError(target.provider, error);
+                reportTranslationError(provider, failureError);
             } catch (notificationError) {
                 Logger.warn("Translate", "Failed to report translation error", notificationError);
+            } finally {
+                markErrorReported(failureError);
             }
         } finally {
+            if (timer) clearTimeout(timer);
             if (onAbort) controller.signal.removeEventListener("abort", onAbort);
             this.activeBatches.delete(controller);
             release?.();
+            const remaining = this.activeFor(provider) - 1;
+            if (remaining > 0) this.activeByProvider.set(provider, remaining);
+            else this.activeByProvider.delete(provider);
+            this.refreshState();
+            if (generation === this.generation) {
+                // This batch may have freed a slot for work waiting behind it.
+                this.dispatchQueued(false);
+            }
+            this.cleanupIfIdle();
         }
     }
 
@@ -220,12 +333,14 @@ export class AiChannelWorker {
             clearTimeout(this.timer);
             this.timer = null;
         }
-        if (this.hasQueued() && this.state !== "PROCESSING") void this.process();
+        this.dispatchQueued(true);
     }
 
     private clearPendingTasks(error?: Error) {
         const tasks = Array.from(this.registry.values());
         this.registry.clear();
+        for (const timer of this.queueTimers.values()) clearTimeout(timer);
+        this.queueTimers.clear();
         tasks.forEach(task => error ? task.reject(error) : task.resolve(""));
     }
 
@@ -233,7 +348,7 @@ export class AiChannelWorker {
         this.generation++;
         if (this.timer) clearTimeout(this.timer);
         this.timer = null;
-        for (const controller of this.activeBatches.keys()) controller.abort();
+        for (const controller of this.activeBatches.keys()) controller.abort(error ?? new Error(CANCEL_MESSAGE));
         this.activeBatches.clear();
         this.clearPendingTasks(error);
         this.state = "IDLE";

@@ -36,24 +36,36 @@ export function getRecentLanguageSample(channelId: string) {
     const currentUser = UserStore.getCurrentUser()?.id;
     if (!currentUser || !messages || messages.hasMoreAfter) return null;
     const candidates = [...messages._array, ...(messages._after?._messages ?? [])];
-    candidates.sort((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id));
-    for (const message of candidates.reverse()) {
+    // Same ordering as sorting by (id length, id), without sorting every loaded message on every send.
+    const isNewer = (a: typeof candidates[number], b: typeof candidates[number] | null) =>
+        !b || a.id.length > b.id.length || (a.id.length === b.id.length && a.id.localeCompare(b.id) > 0);
+    let newest: typeof candidates[number] | null = null;
+    for (const message of candidates) {
         if (message.author?.id === currentUser || !message.author || message.author.bot ||
             (message.type !== undefined && message.type !== 0 && message.type !== 19) || message.state === "SENDING") continue;
         const text = proseOf(message.content);
         if ((text.match(/\p{L}/gu)?.length ?? 0) < 2) continue;
-        return { id: message.id, text: text.slice(0, 2000) };
+        if (isNewer(message, newest)) newest = message;
     }
-    return null;
+    if (!newest) return null;
+    const text = proseOf(newest.content);
+    return { id: newest.id, text: text.slice(0, 2000) };
 }
 
 export async function detectOutgoingLanguage(channelId: string, engine: string, signal: AbortSignal): Promise<string | null> {
     const sample = getRecentLanguageSample(channelId);
-    if (!sample) return null;
+    if (!sample) {
+        // When scrolled up in history, reuse the last confidently detected language for this channel.
+        const cached = detected.get(channelId);
+        const messages = MessageStore.getMessages(channelId);
+        return messages?.hasMoreAfter && cached ? cached.language : null;
+    }
     const key = JSON.stringify([sample.id, sample.text]);
     const cached = detected.get(channelId);
     if (cached?.key === key) return cached.language;
-    const provider = providerOf(engine) ?? "gemini";
+    // Never silently bill a different provider because the configured engine was disabled or unknown.
+    const provider = providerOf(engine);
+    if (!provider) return null;
     let language: string | null;
     const release = await aiRequestLimiters[provider].acquire(signal);
     if (!release) return null;

@@ -6,9 +6,16 @@
 }
 
 .bat-separator {
-    border-top: 1px dashed rgba(255, 255, 255, 0.15);
+    border-top: 1px dashed var(--text-muted);
+    opacity: 0.45;
     height: 1px;
     margin-bottom: 4px;
+}
+
+/* When the plugin stops, existing React-owned accessories are hidden without removing their DOM nodes. */
+body.bat-disabled .bat-translation,
+body.bat-disabled .bat-translation-retry {
+    display: none !important;
 }
 
 /* Loading */
@@ -25,15 +32,26 @@
     background-color: currentColor;
     animation: bat-bounce 1.4s infinite ease-in-out both;
 }
-.bat-dot:nth-child(1) { animation-delay: -0.32s; }
-.bat-dot:nth-child(2) { animation-delay: -0.16s; }
-
-@keyframes bat-bounce {
-    0%, 80%, 100% { transform: scale(0); }
-    40% { transform: scale(1); }
+.bat-dot:nth-child(1) {
+    animation-delay: -0.32s;
+}
+.bat-dot:nth-child(2) {
+    animation-delay: -0.16s;
 }
 
-body.bat-translating-active * {
+@keyframes bat-bounce {
+    0%,
+    80%,
+    100% {
+        transform: scale(0);
+    }
+    40% {
+        transform: scale(1);
+    }
+}
+
+body.bat-translating-active textarea,
+body.bat-translating-active [contenteditable="true"] {
     cursor: progress !important;
 }
 
@@ -51,8 +69,12 @@ body.bat-translating-active * {
     width: 100%;
     min-width: 0;
 }
-.bat-channel-controls > div { min-width: 0; }
-.bat-channel-controls button { white-space: nowrap; }
+.bat-channel-controls > div {
+    min-width: 0;
+}
+.bat-channel-controls button {
+    white-space: nowrap;
+}
 
 .bat-translation-retry {
     display: block;
@@ -71,23 +93,101 @@ body.bat-translating-active * {
     text-decoration: underline;
 }
 
-.bat-channel-detail { display: flex; flex-direction: column; gap: 6px; }
+.bat-channel-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
 
 /* Settings and dashboard building blocks (components/ui.tsx) */
-.bat-section { margin-bottom: 20px; }
-.bat-section-title { margin-bottom: 4px; }
-.bat-section-description { margin-bottom: 8px; color: var(--text-muted); }
-.bat-label { margin: 12px 0 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); }
-.bat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.bat-grow { flex: 1 1 180px; min-width: 0; }
-.bat-stack { display: flex; flex-direction: column; gap: 8px; }
-.bat-error { margin-top: 8px; color: var(--text-feedback-critical); }
-.bat-success { margin-top: 8px; color: var(--status-positive); }
-.bat-muted { color: var(--text-muted); }
-.bat-switch { margin-bottom: 16px; }
-.bat-expandable { margin-bottom: 8px; color: var(--text-default); }
-.bat-expandable-header { display: flex; align-items: center; gap: 8px; margin: 4px; padding: 0.75em 1em; border-radius: var(--radius-xs); cursor: pointer; }
-.bat-expandable[data-expanded="true"] > .bat-expandable-header { background: var(--card-secondary-bg); }
-.bat-expandable-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.bat-expandable-icon { flex-shrink: 0; }
-.bat-expandable-content { padding: 0.5em 1em 1em; }
+.bat-section {
+    margin-bottom: 20px;
+}
+.bat-section-title {
+    margin-bottom: 4px;
+}
+.bat-section-description {
+    margin-bottom: 8px;
+    color: var(--text-muted);
+}
+.bat-label {
+    margin: 12px 0 6px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.bat-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.bat-grow {
+    flex: 1 1 180px;
+    min-width: 0;
+}
+.bat-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.bat-error {
+    margin-top: 8px;
+    color: var(--text-feedback-critical);
+}
+.bat-success {
+    margin-top: 8px;
+    color: var(--status-positive);
+}
+.bat-muted {
+    color: var(--text-muted);
+}
+.bat-switch {
+    margin-bottom: 16px;
+}
+.bat-expandable {
+    margin-bottom: 8px;
+    color: var(--text-default);
+}
+.bat-expandable-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px;
+    padding: 0.75em 1em;
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+}
+.bat-expandable[data-expanded="true"] > .bat-expandable-header {
+    background: var(--card-secondary-bg);
+}
+.bat-expandable-title {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.bat-expandable-icon {
+    flex-shrink: 0;
+}
+.bat-expandable-content {
+    padding: 0.5em 1em 1em;
+}
+.bat-expandable-content[hidden] {
+    display: none;
+}
+
+/* Glossary editor */
+.bat-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--input-border);
+    border-radius: var(--radius-xs);
+    background: var(--input-background);
+    color: var(--text-default);
+    font-family: var(--font-code);
+    font-size: 13px;
+    line-height: 1.4;
+    resize: vertical;
+}

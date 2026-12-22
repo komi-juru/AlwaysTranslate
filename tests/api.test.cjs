@@ -6,7 +6,7 @@
 
 "use strict";
 
-const { assert, test, ts, tick, deferred, environment, task } = require("./harness.cjs");
+const { assert, test, ts, tick, deferred, environment, task, languageEnvironment } = require("./harness.cjs");
 
 /** A resolved provider for calling the request layer directly. */
 const target = provider => ({ provider, apiKey: "key", model: "model", endpoint: provider === "gemini" ? "" : "https://example.test" });
@@ -241,8 +241,10 @@ test("OpenAI engine sends a Chat Completions request to the OpenAI endpoint", as
     const { safeTranslate } = e.load("api/translate.ts");
     assert.equal(await safeTranslate("hello", { targetLang: "ko", engine: "openai", channelId: "123", messageId: "" }), "안녕");
     assert.equal(call.endpoint, "https://api.openai.com/v1/chat/completions"); assert.equal(call.key, "sk-test");
-    assert.equal(call.payload.model, "gpt-5.6-luna"); assert.equal(call.payload.reasoning_effort, "low");
+    assert.equal(call.payload.model, "gpt-5.6-luna"); assert.equal(call.payload.reasoning_effort, "none");
     assert.equal(call.payload.max_tokens, undefined); assert.equal(call.payload.temperature, undefined); assert.equal(call.payload.thinking, undefined);
+    const oSeries = e.load("api/client.ts").buildChatPayload("openai", "o4-mini", "s", "u", 100);
+    assert.equal(oSeries.reasoning_effort, "low"); assert.equal(oSeries.max_completion_tokens, 4196);
     const legacy = e.load("api/client.ts").buildChatPayload("openai", "gpt-4o-mini", "s", "u", 100);
     assert.equal(legacy.reasoning_effort, undefined); assert.equal(legacy.temperature, 0.3); assert.equal(legacy.max_completion_tokens, 100);
 });
@@ -264,4 +266,81 @@ test("Deploy's DeepSeek endpoint gets reasoning_effort none and no response_form
 
     const official = e.load("api/client.ts").buildChatPayload("deepseek", "deepseek-v4-flash", "s", "u", 100, true, 0.3, "https://api.deepseek.com/chat/completions");
     assert.equal(official.reasoning_effort, undefined); assert.equal(official.response_format.type, "json_object"); assert.equal(official.thinking.type, "disabled");
+});
+
+test("malformed provider error payloads are classified instead of throwing a TypeError", () => {
+    const { describeApiError, httpError } = environment().load("api/errors.ts");
+    for (const raw of ['{"error":{"message":123}}', '{"error":{"message":{"detail":"slow down"}}}', '{"message":null}']) {
+        assert.doesNotThrow(() => httpError(400, raw));
+    }
+    assert.match(httpError(400, '{"error":{"message":123}}').message, /Invalid API request/);
+    assert.match(httpError(429, '{"error":{"message":{"detail":"slow down"}}}').message, /rate limit/);
+    assert.match(describeApiError(null, null, 42), /Translation failed/);
+    assert.equal(describeApiError(null, null, null), "Translation failed");
+});
+
+test("Retry-After and provider retry delays are capped at five minutes", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const e = environment(), { parseRetryAfter, MAX_RETRY_AFTER_MS } = e.load("api/errors.ts");
+    assert.equal(MAX_RETRY_AFTER_MS, 5 * 60_000);
+    assert.equal(parseRetryAfter("999999999"), MAX_RETRY_AFTER_MS);
+    assert.equal(parseRetryAfter(new Date(Date.now() + 86_400_000).toUTCString()), MAX_RETRY_AFTER_MS);
+    assert.equal(parseRetryAfter("-10"), 0); assert.equal(parseRetryAfter("garbage"), 0);
+
+    const { withRequestBackoff } = e.load("api/backoff.ts");
+    const scope = { engine: "deepseek", apiKey: "key", model: "model", endpoint: "https://example.test" };
+    await assert.rejects(withRequestBackoff(scope, async () => {
+        throw Object.assign(Error("rate limited"), { status: 429, retryAfterMs: 86_400_000 });
+    }), /rate limited/);
+    let paused;
+    try { await withRequestBackoff(scope, async () => "should not run"); } catch (error) { paused = error; }
+    assert.ok(paused?.backoffUntil);
+    assert.ok(paused.backoffUntil - Date.now() <= MAX_RETRY_AFTER_MS);
+    assert.match(paused.message, /5m/);
+});
+
+test("the web build imports safely and reports a clear desktop-only error", async () => {
+    const e = environment({}, { web: true });
+    assert.equal(e.load("api/platform.ts").isNativeAvailable(), false);
+    await assert.rejects(e.load("api/nativeRequest.ts").nativeRequest(async () => "should not run"), /Discord desktop app/);
+    await assert.rejects(e.load("api/client.ts").complete(
+        { provider: "gemini", apiKey: "key", model: "model", endpoint: "" }, { system: "", user: "" }
+    ), /Discord desktop app/);
+});
+
+test("a concurrent timeout cannot shorten a longer Retry-After pause", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const e = environment(), { withRequestBackoff, recordRequestFailure } = e.load("api/backoff.ts");
+    const scope = { engine: "deepseek", apiKey: "key", model: "model", endpoint: "https://example.test" };
+    await assert.rejects(withRequestBackoff(scope, async () => {
+        throw Object.assign(Error("rate limited"), { status: 429, retryAfterMs: 300_000 });
+    }), /rate limited/);
+    const afterTimeout = recordRequestFailure(scope, Error("Translation timed out (60s)"));
+    assert.ok(afterTimeout.until - Date.now() >= 299_000, "the five-minute pause is kept, not replaced with a 4s timeout pause");
+    let paused;
+    try { await withRequestBackoff(scope, async () => "should not run"); } catch (error) { paused = error; }
+    assert.match(paused.message, /5m/); assert.match(paused.message, /rate limited/);
+});
+
+test("a later timeout cannot shorten an active daily quota lock", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 29, 12) });
+    const e = environment();
+    const { withRequestBackoff, recordRequestFailure, requestScope, getNextPacificMidnight } = e.load("api/backoff.ts");
+    const target = { provider: "gemini", apiKey: "key", model: "model", endpoint: "" };
+    await assert.rejects(withRequestBackoff(requestScope(target), async () => {
+        throw Object.assign(Error("Daily quota reached."), { status: 429, dailyQuota: true });
+    }), /Daily quota/);
+    const timeout = recordRequestFailure(requestScope(target), Error("Translation timed out (60s)"));
+    assert.equal(timeout.until, getNextPacificMidnight());
+    assert.match(timeout.reason, /Daily quota/);
+    await assert.rejects(withRequestBackoff(requestScope(target), async () => "should not run"), /Resets/);
+});
+
+test("Auto detection never silently bills another provider for an unknown engine", async () => {
+    const e = languageEnvironment(); let calls = 0;
+    e.mocks["api/client.ts"] = { complete: async () => { calls++; return ""; } };
+    e.messages._array = [{ id: "100", content: "こんにちは、元気ですか", author: { id: "other" } }];
+    const { detectOutgoingLanguage } = e.load("api/detectLanguage.ts");
+    assert.equal(await detectOutgoingLanguage("123", "disable", new AbortController().signal), null);
+    assert.equal(calls, 0);
 });

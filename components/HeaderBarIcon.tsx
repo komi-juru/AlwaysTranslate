@@ -14,20 +14,12 @@ import type { ComponentType, SVGProps } from "react";
 import { type Provider, providerOf } from "../api/providers";
 import { CHANNEL_ENGINE_OPTIONS, GLOBAL_ENGINE_OPTIONS, LANGUAGES } from "../constants";
 import { addChannel, effectiveEngine, settings, updateChannel } from "../settings";
-import { DeepSeekIcon, GeminiIcon, OpenAIIcon } from "./Icons";
+import { DeepSeekIcon, GeminiIcon, OpenAIIcon, TranslateIcon } from "./Icons";
 
 const HeaderBarIconNative = findComponentByCodeLazy(
     ".HEADER_BAR_BADGE_BOTTOM,",
     'position:"bottom"'
 );
-
-function TranslateIcon(props: SVGProps<SVGSVGElement>) {
-    return (
-        <svg aria-hidden="true" role="img" viewBox="0 0 24 24" width={18} height={18} fill="currentColor" {...props}>
-            <path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z" />
-        </svg>
-    );
-}
 
 const SCOPE_OPTIONS = [
     { label: "All channels", value: "global" },
@@ -73,8 +65,7 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
         return (
             <Menu.Menu navId="bat-translate-menu" onClose={closePopout} aria-label="AlwaysTranslate settings">
                 <Menu.MenuGroup label="This channel">
-                    <Menu.MenuItem id="bat-engine" label={`Automatic translation: ${isActive ? engineLabel(activeEngine) : "Off"}`}
-                        subtext={!isChannelListed && translationMode !== "global" ? "Select an engine to enable." : "Off preserves channel settings."}>
+                    <Menu.MenuItem id="bat-engine" label={`Automatic translation: ${isActive ? engineLabel(activeEngine) : "Off"}`}>
                         {CHANNEL_ENGINE_OPTIONS.map(opt => (
                             <Menu.MenuRadioItem key={opt.value} id={`bat-engine-${opt.value}`} group="bat-auto-engine"
                                 label={opt.value === "default" ? `Follow default (${engineLabel(translationEngine)})` : engineLabel(opt.value)}
@@ -86,8 +77,7 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
                                 }} />
                         ))}
                     </Menu.MenuItem>
-                    <Menu.MenuItem id="bat-language" label={`Channel language: ${LANGUAGES.find(l => l.value === currentLanguage)?.label ?? currentLanguage}`}
-                        subtext="Auto uses the latest message from another person.">
+                    <Menu.MenuItem id="bat-language" label={`Channel language: ${LANGUAGES.find(l => l.value === currentLanguage)?.label ?? currentLanguage}`}>
                         {LANGUAGES.map(lang => (
                             <Menu.MenuRadioItem key={lang.value} id={`bat-language-${lang.value}`} group="bat-channel-language"
                                 label={lang.label} checked={currentLanguage === lang.value} dontCloseOnActionIf={() => true}
@@ -102,15 +92,15 @@ export const TranslateHeaderButton = ErrorBoundary.wrap(function TranslateHeader
                     </Menu.MenuItem>
                 </Menu.MenuGroup>
                 <Menu.MenuSeparator />
-                <Menu.MenuGroup label="All channels — shared settings">
-                    <Menu.MenuItem id="bat-scope" label={`Automatic scope: ${translationMode === "global" ? "All channels" : "Selected channels only"}`}>
+                <Menu.MenuGroup label="All channels">
+                    <Menu.MenuItem id="bat-scope" label={`Scope: ${translationMode === "global" ? "All channels" : "Selected channels only"}`}>
                         {SCOPE_OPTIONS.map(opt => (
                             <Menu.MenuRadioItem key={opt.value} id={`bat-scope-${opt.value}`} group="bat-scope"
                                 label={opt.label} checked={translationMode === opt.value} dontCloseOnActionIf={() => true}
                                 action={() => { settings.store.translationMode = opt.value; }} />
                         ))}
                     </Menu.MenuItem>
-                    <Menu.MenuCheckboxItem id="bat-outgoing" label="Translate my outgoing messages" checked={translateOutgoing}
+                    <Menu.MenuCheckboxItem id="bat-outgoing" label="Translate outgoing messages" checked={translateOutgoing}
                         dontCloseOnActionIf={() => true} action={() => { settings.store.translateOutgoing = !settings.store.translateOutgoing; }} />
                     <Menu.MenuCheckboxItem id="bat-hide-original" label="Hide original messages" checked={hideOriginal}
                         dontCloseOnActionIf={() => true} action={() => { settings.store.hideOriginal = !settings.store.hideOriginal; }} />

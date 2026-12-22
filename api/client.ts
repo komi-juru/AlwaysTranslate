@@ -7,12 +7,19 @@
 import { PluginNative } from "@utils/types";
 
 import { Logger } from "../utils/logger";
-import { withRequestBackoff } from "./backoff";
-import { ApiError, httpError } from "./errors";
+import { requestScope, withRequestBackoff } from "./backoff";
+import { ApiError, DESKTOP_ONLY_MESSAGE, httpError } from "./errors";
 import { nativeRequest } from "./nativeRequest";
-import { type ChatProvider, isChatProvider, PROVIDER_INFO, type ProviderTarget } from "./providers";
+import { getNativePlugin } from "./platform";
+import { type ChatProvider, isChatProvider, isLoopbackEndpoint, PROVIDER_INFO, type ProviderTarget } from "./providers";
 
-const Native = VencordNative.pluginHelpers.AlwaysTranslate as PluginNative<typeof import("../native")>;
+type NativeBridge = PluginNative<typeof import("../native")>;
+
+function nativeBridge(): NativeBridge {
+    const bridge = getNativePlugin() as NativeBridge | null;
+    if (!bridge) throw new ApiError(DESKTOP_ONLY_MESSAGE);
+    return bridge;
+}
 
 /** One prompt for one provider. Each provider's request format and quirks stay inside this file. */
 export interface CompletionRequest {
@@ -25,6 +32,15 @@ export interface CompletionRequest {
     /** Chat providers only. */
     maxTokens?: number;
     temperature?: number;
+    /** Automatically retry once on transient server/network/empty errors (default true). */
+    retry?: boolean;
+}
+
+function isRetryableTransportError(error: unknown): boolean {
+    if (!(error instanceof ApiError)) return false;
+    if (error.status !== null && error.status >= 500) return true;
+    if (error.status === -1 && !/timed out|cancel|abort/i.test(error.message)) return true;
+    return error.status === null && /empty response/i.test(error.message);
 }
 
 /**
@@ -32,12 +48,23 @@ export interface CompletionRequest {
  * page-level fetch), are paused by the backoff while a provider is failing, and throw `ApiError` on failure.
  */
 export async function complete(target: ProviderTarget, request: CompletionRequest, signal?: AbortSignal): Promise<string> {
-    const { provider, apiKey, model } = target;
-    if (!apiKey) throw new ApiError(`${PROVIDER_INFO[provider].name} API key missing`);
-    const endpoint = isChatProvider(provider) ? target.endpoint : "gemini:" + model;
-    return withRequestBackoff({ engine: provider, apiKey, model, endpoint }, () => isChatProvider(provider)
+    const { provider, apiKey, endpoint } = target;
+    if (!apiKey && !(isChatProvider(provider) && isLoopbackEndpoint(endpoint))) {
+        throw new ApiError(`${PROVIDER_INFO[provider].name} API key missing`);
+    }
+    nativeBridge();
+    const run = () => isChatProvider(provider)
         ? completeChat({ ...target, provider }, request, signal)
-        : completeGemini(target, request, signal));
+        : completeGemini(target, request, signal);
+
+    return withRequestBackoff(requestScope(target), async () => {
+        try {
+            return await run();
+        } catch (error) {
+            if (request.retry === false || signal?.aborted || !isRetryableTransportError(error)) throw error;
+            return run();
+        }
+    });
 }
 
 // ─── Gemini ───
@@ -47,17 +74,26 @@ interface GeminiResponse {
     promptFeedback?: { blockReason?: string; };
 }
 
+function geminiThinkingConfig(model: string): { thinkingBudget: number } | { thinkingLevel: string } | undefined {
+    if (/pro/i.test(model)) return undefined;
+    if (/^gemini-3/i.test(model)) return { thinkingLevel: "MINIMAL" };
+    if (/^gemini-2\.5/i.test(model)) return { thinkingBudget: 0 };
+    return undefined;
+}
+
 async function completeGemini({ apiKey, model }: ProviderTarget, request: CompletionRequest, signal?: AbortSignal): Promise<string> {
+    const thinkingConfig = geminiThinkingConfig(model);
     const payload = {
         systemInstruction: { parts: [{ text: request.system }] },
         contents: [{ role: "user", parts: [{ text: request.user }] }],
         generationConfig: {
             temperature: request.temperature ?? 0.3,
+            ...(thinkingConfig && { thinkingConfig }),
             ...(request.json && { responseMimeType: "application/json" }),
             ...(request.geminiSchema && { responseSchema: request.geminiSchema })
         }
     };
-    const res = await nativeRequest(id => Native.batGeminiFetch(model, apiKey, JSON.stringify(payload), id), signal);
+    const res = await nativeRequest(id => nativeBridge().batGeminiFetch(model, apiKey, JSON.stringify(payload), id), signal);
     if (!res.ok) {
         throw res.status === 429 ? geminiRateLimitError(String(res.data), res.retryAfter) : httpError(res.status, String(res.data), res.retryAfter);
     }
@@ -105,14 +141,16 @@ function isDeployEndpoint(endpoint: string): boolean {
 /** A Chat Completions payload, with each provider's quirks. */
 export function buildChatPayload(provider: ChatProvider, model: string, system: string, user: string, maxTokens: number, json = true, temperature = 0.3, endpoint = ""): Record<string, unknown> {
     if (provider === "openai") {
-        // Reasoning models (gpt-5*, o-series) reject temperature/max_tokens and need a low effort to stay fast.
-        const reasoning = /^(gpt-5|o\d)/i.test(model);
+        // Disable reasoning on gpt-5*; o-series rejects "none" so keep "low" as minimum.
+        const isGpt5 = /^gpt-5/i.test(model);
+        const isOSeries = /^o\d/i.test(model);
+        const reasoning = isGpt5 || isOSeries;
         return {
             model,
             messages: [{ role: "system", content: system }, { role: "user", content: user }],
             ...(json && { response_format: { type: "json_object" } }),
-            max_completion_tokens: reasoning ? maxTokens + 4096 : maxTokens,
-            ...(reasoning ? { reasoning_effort: "low" } : { temperature })
+            max_completion_tokens: isOSeries ? maxTokens + 4096 : maxTokens,
+            ...(reasoning ? { reasoning_effort: isGpt5 ? "none" : "low" } : { temperature })
         };
     }
 
@@ -136,7 +174,7 @@ export function buildChatPayload(provider: ChatProvider, model: string, system: 
 async function completeChat(target: ProviderTarget & { provider: ChatProvider; }, request: CompletionRequest, signal?: AbortSignal): Promise<string> {
     const { provider, apiKey, model, endpoint } = target;
     const payload = buildChatPayload(provider, model, request.system, request.user, request.maxTokens ?? 1024, request.json, request.temperature, endpoint);
-    const res = await nativeRequest(id => Native.batChatFetch(endpoint, apiKey, JSON.stringify(payload), id), signal);
+    const res = await nativeRequest(id => nativeBridge().batChatFetch(endpoint, apiKey, JSON.stringify(payload), id), signal);
     if (!res.ok) throw httpError(res.status, String(res.data), res.retryAfter);
 
     const content = parseBody<{ choices?: { message?: { content?: string; }; }[]; }>(res.data, PROVIDER_INFO[provider].name)?.choices?.[0]?.message?.content;
